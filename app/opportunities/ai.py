@@ -41,6 +41,10 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 # content is produced. This floor guarantees the retry has room for both.
 _MIN_RETRY_MAX_TOKENS = 4096
 
+# The expanded retry also requires more wall-clock time than normal requests;
+# give it its own floor so local reasoning models can finish on slow hardware.
+_MIN_RETRY_TIMEOUT = 1800
+
 
 class AiCallBudget:
     """Hard cap on AI HTTP calls within a single CLI invocation."""
@@ -130,6 +134,7 @@ class AIAnalyzer:
         fetched = content is None
         if fetched:
             max_tokens = settings.ai_max_tokens
+            timeout = settings.ai_timeout
             attempts = 0
             while True:
                 if budget is not None:
@@ -139,7 +144,7 @@ class AIAnalyzer:
                         f"{settings.ai_base_url.rstrip('/')}/chat/completions",
                         json={**payload, "max_tokens": max_tokens},
                         headers=headers,
-                        timeout=settings.ai_timeout,
+                        timeout=timeout,
                     )
                 except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
                     raise ValueError(f"AI request failed: {exc}") from exc
@@ -161,6 +166,7 @@ class AIAnalyzer:
                 if attempts >= 2:
                     break
                 max_tokens = max(settings.ai_max_tokens * 2, _MIN_RETRY_MAX_TOKENS)
+                timeout = max(settings.ai_timeout, _MIN_RETRY_TIMEOUT)
         parsed = _parse_ai_json(content)
         if fetched and cache_path is not None:
             self._cache_write(cache_path, content or "")
