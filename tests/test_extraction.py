@@ -130,7 +130,7 @@ def test_research_service_extracts_and_persists(db, tmp_path) -> None:
     again = research_business(
         repo, business.id, settings, fetcher=StubFetcher()  # type: ignore[arg-type]
     )
-    assert again.signals_added >= 1
+    assert again.signals_added == 0
     assert len(repo.signals_for(business.id)) == len(stored)
 
 
@@ -157,3 +157,33 @@ def test_research_service_unknown_business(db, tmp_path) -> None:
     repo = Repository(db)
     with pytest.raises(LookupError):
         research_business(repo, 4242, Settings(cache_dir=str(tmp_path / "c")))
+
+
+def test_research_service_reports_fetch_failures(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.fetcher import FetchOutcome
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Down Site",
+            website="https://down.example/",
+            city="Austin",
+            country="US",
+            category="spa",
+        )
+    )
+
+    class FailingFetcher:
+        def fetch_site_outcome(self, url: str) -> FetchOutcome:
+            return FetchOutcome(pages=[], failures=[(url, "HTTP 503")])
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=FailingFetcher(),  # type: ignore[arg-type]
+    )
+    assert result.pages_fetched == 0
+    assert result.fetch_failures == 1

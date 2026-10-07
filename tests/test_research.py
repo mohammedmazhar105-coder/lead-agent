@@ -185,3 +185,128 @@ def test_fetch_site_respects_robots_false_setting(tmp_path) -> None:
         "https://site.example/",
         "https://site.example/about",
     }
+
+
+class RedirectStubResponse(StubResponse):
+    """StubResponse that reports a final URL after redirects."""
+
+    def __init__(
+        self,
+        status: int,
+        body: str,
+        content_type: str = "text/html",
+        final_url: str | None = None,
+    ) -> None:
+        super().__init__(status, body, content_type)
+        if final_url is not None:
+            self.url = final_url
+
+
+class FlakyStubSession(StubSession):
+    """StubSession that raises ConnectionError for configured URLs."""
+
+    def __init__(self, routes: dict[str, StubResponse], error_urls: set[str]) -> None:
+        super().__init__(routes)
+        self.error_urls = error_urls
+
+    def get(self, url: str, **kwargs: object) -> StubResponse:
+        if url in self.error_urls:
+            raise ConnectionError("boom")
+        return super().get(url, **kwargs)
+
+
+def test_fetch_site_outcome_reports_failure_reasons(tmp_path) -> None:
+    from app.config.settings import Settings
+
+    routes = {
+        "https://site.example/": StubResponse(
+            200,
+            '<a href="/ok">ok</a><a href="/missing">m</a>'
+            '<a href="/broken">b</a><a href="/pdf">p</a>',
+        ),
+        "https://site.example/ok": StubResponse(200, "<p>ok</p>"),
+        "https://site.example/missing": StubResponse(404, "nope", "text/plain"),
+        "https://site.example/pdf": StubResponse(200, "binary", "application/pdf"),
+    }
+    session = FlakyStubSession(routes, {"https://site.example/broken"})
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+        ),
+        session=session,
+    )
+    outcome = fetcher.fetch_site_outcome("https://site.example/")
+    assert {page.url for page in outcome.pages} == {
+        "https://site.example/",
+        "https://site.example/ok",
+    }
+    reasons = dict(outcome.failures)
+    assert reasons["https://site.example/missing"] == "HTTP 404"
+    assert reasons["https://site.example/broken"] == "request error: boom"
+    assert reasons["https://site.example/pdf"] == "non-html content: application/pdf"
+
+
+def test_fetch_site_outcome_records_robots_blocked(tmp_path) -> None:
+    from app.config.settings import Settings
+
+    routes = _site_routes()
+    routes["https://site.example/robots.txt"] = StubResponse(
+        200, "User-agent: *\nDisallow: /services\n", "text/plain"
+    )
+    session = StubSession(routes)
+    fetcher = WebsiteFetcher(
+        Settings(cache_dir=str(tmp_path / "cache"), request_delay_seconds=0.0),
+        session=session,
+    )
+    outcome = fetcher.fetch_site_outcome("https://site.example/")
+    reasons = dict(outcome.failures)
+    assert reasons.get("https://site.example/services") == "robots blocked"
+    assert "https://site.example/about" in {page.url for page in outcome.pages}
+
+
+def test_fetch_site_follows_www_variant_links(tmp_path) -> None:
+    from app.config.settings import Settings
+
+    routes = {
+        "https://site.example/": StubResponse(
+            200, '<a href="https://www.site.example/about">a</a>'
+        ),
+        "https://www.site.example/about": StubResponse(200, "<p>about</p>"),
+    }
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+        ),
+        session=StubSession(routes),
+    )
+    pages = fetcher.fetch_site("https://site.example/")
+    assert "https://www.site.example/about" in {page.url for page in pages}
+
+
+def test_fetch_site_records_final_url_and_crawls_redirect_target(tmp_path) -> None:
+    from app.config.settings import Settings
+
+    routes = {
+        "https://old.example/": RedirectStubResponse(
+            200,
+            '<a href="https://new.example/about">a</a>',
+            final_url="https://new.example/home",
+        ),
+        "https://new.example/about": StubResponse(200, "<p>about</p>"),
+    }
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+        ),
+        session=StubSession(routes),
+    )
+    pages = fetcher.fetch_site("https://old.example/")
+    urls = {page.url for page in pages}
+    assert "https://new.example/home" in urls
+    assert "https://new.example/about" in urls

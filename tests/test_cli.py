@@ -119,6 +119,37 @@ def test_cli_research_unknown_business(settings, capsys) -> None:
     assert "not found" in capsys.readouterr().err
 
 
+def test_cli_research_failure_exits_nonzero(settings, capsys, monkeypatch) -> None:
+    import app.cli.main as cli_main
+    from app.research.service import ResearchResult
+
+    repo = _open_repo(settings)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Down",
+            website="https://down.example/",
+            city="Austin",
+            country="US",
+            category="spa",
+        )
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "research_business",
+        lambda _repo, business_id, _settings: ResearchResult(
+            business_id=business_id,
+            pages_fetched=0,
+            signals_added=0,
+            fetch_failures=2,
+        ),
+    )
+    code = main(["research", "--business-id", str(business.id)], settings=settings)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "research_failed" in captured.err
+    assert "fetch_failures=2" in captured.err
+
+
 def test_cli_export_writes_files(settings, tmp_path, capsys) -> None:
     repo = _open_repo(settings)
     business, _ = repo.upsert_business(
