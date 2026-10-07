@@ -439,6 +439,65 @@ def test_ai_analyze_consumes_budget_before_http() -> None:
     assert len(session.urls) == 1
 
 
+class _StubSessionSeq:
+    def __init__(self, responses: list[_StubResponse]) -> None:
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def post(self, url: str, **kwargs: object) -> _StubResponse:
+        self.calls.append(kwargs)  # type: ignore[arg-type]
+        return self.responses.pop(0)
+
+
+def _truncated_response() -> _StubResponse:
+    return _StubResponse(
+        200,
+        {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]},
+    )
+
+
+def test_ai_retries_once_with_expanded_budget_on_truncated_response() -> None:
+    session = _StubSessionSeq(
+        [
+            _truncated_response(),
+            _StubResponse(200, _ai_payload(pains=["call_to_book friction"], opportunities=[])),
+        ]
+    )
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+    first_tokens = session.calls[0]["json"]["max_tokens"]
+    second_tokens = session.calls[1]["json"]["max_tokens"]
+    assert second_tokens > first_tokens
+    assert result.confidence == Confidence.INFERRED
+
+
+def test_ai_truncated_retry_counts_toward_budget_limit() -> None:
+    from app.opportunities.ai import AiCallBudget
+
+    session = _StubSessionSeq(
+        [
+            _truncated_response(),
+            _StubResponse(200, _ai_payload(pains=["call_to_book friction"], opportunities=[])),
+        ]
+    )
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    budget = AiCallBudget(2)
+    analyzer.analyze(_ai_context(), budget=budget)
+    assert budget.used == 2
+
+
+def test_ai_truncated_retry_honors_exhausted_budget() -> None:
+    from app.opportunities.ai import AiCallBudget
+
+    session = _StubSessionSeq([_truncated_response()])
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    budget = AiCallBudget(1)
+    with pytest.raises(ValueError, match="budget"):
+        analyzer.analyze(_ai_context(), budget=budget)
+    assert len(session.calls) == 1
+
+
 def test_analyze_business_forwards_budget(db, tmp_path, monkeypatch) -> None:
     import app.opportunities.analyze as analyze_mod
     from app.opportunities.ai import AiCallBudget
