@@ -267,6 +267,10 @@ class Repository:
 
     def add_signal(self, signal: Signal) -> Signal:
         """Insert a signal; duplicate (business, key, source_url) is a no-op."""
+        return self.add_signal_ex(signal)[0]
+
+    def add_signal_ex(self, signal: Signal) -> tuple[Signal, bool]:
+        """Insert a signal; returns (stored signal, True) if newly inserted."""
         cursor = self.connection.execute(
             """
             INSERT OR IGNORE INTO signals (
@@ -288,7 +292,8 @@ class Repository:
             ),
         )
         self.connection.commit()
-        if cursor.rowcount == 0:
+        inserted = cursor.rowcount > 0
+        if not inserted:
             row = self.connection.execute(
                 """
                 SELECT * FROM signals
@@ -302,7 +307,7 @@ class Repository:
                 "SELECT * FROM signals WHERE id = ?", (int(cursor.lastrowid),)
             ).fetchone()
         assert row is not None
-        return _row_to_signal(row)
+        return _row_to_signal(row), inserted
 
     def signals_for(self, business_id: int) -> list[Signal]:
         rows = self.connection.execute(

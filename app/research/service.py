@@ -21,6 +21,7 @@ class ResearchResult:
     pages_fetched: int
     signals_added: int
     skipped_reason: str = ""
+    fetch_failures: int = 0
 
 
 def research_business(
@@ -55,7 +56,16 @@ def research_business(
     if rules is None:
         rules = load_signal_rules(settings.signal_rules_file or None)
 
-    pages = fetcher.fetch_site(business.website)
+    # Prefer the outcome API (pages + failure reasons) when available;
+    # simple fetchers exposing only fetch_site remain supported.
+    fetch_site_outcome = getattr(fetcher, "fetch_site_outcome", None)
+    if callable(fetch_site_outcome):
+        outcome = fetch_site_outcome(business.website)
+        pages = outcome.pages
+        fetch_failures = len(outcome.failures)
+    else:
+        pages = fetcher.fetch_site(business.website)
+        fetch_failures = 0
     observed = utc_now()
 
     if pages:
@@ -86,19 +96,24 @@ def research_business(
         metadata_signals(business, repository.locations_for(business_id))
     )
 
+    added = 0
     for signal in signals:
-        repository.add_signal(signal)
+        _, inserted = repository.add_signal_ex(signal)
+        if inserted:
+            added += 1
 
     logger.info(
-        "research.complete business_id=%s pages=%s signals=%s",
+        "research.complete business_id=%s pages=%s signals=%s fetch_failures=%s",
         business_id,
         len(pages),
-        len(signals),
+        added,
+        fetch_failures,
     )
     return ResearchResult(
         business_id=business_id,
         pages_fetched=len(pages),
-        signals_added=len(signals),
+        signals_added=added,
+        fetch_failures=fetch_failures,
     )
 
 

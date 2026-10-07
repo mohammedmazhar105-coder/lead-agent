@@ -36,6 +36,14 @@ class FetchedPage:
     from_cache: bool = False
 
 
+@dataclass(frozen=True)
+class FetchOutcome:
+    """Pages fetched plus (url, reason) pairs for every failed fetch."""
+
+    pages: list[FetchedPage]
+    failures: list[tuple[str, str]]
+
+
 def normalize_url(url: str) -> str:
     raw = (url or "").strip()
     if not raw:
@@ -55,6 +63,12 @@ def normalize_url(url: str) -> str:
 def _origin(url: str) -> str:
     parsed = urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc.lower()}"
+
+
+def _host(url: str) -> str:
+    """Lowercased host with a leading ``www.`` stripped, for identity checks."""
+    netloc = urlparse(url).netloc.lower()
+    return netloc[4:] if netloc.startswith("www.") else netloc
 
 
 class WebsiteFetcher:
@@ -81,12 +95,17 @@ class WebsiteFetcher:
         return self._session
 
     def fetch_site(self, start_url: str) -> list[FetchedPage]:
+        return self.fetch_site_outcome(start_url).pages
+
+    def fetch_site_outcome(self, start_url: str) -> FetchOutcome:
         start = normalize_url(start_url)
         origin = _origin(start)
         robots = self._robot_parser(origin) if self.settings.respect_robots else None
         user_agent = self.settings.user_agent
+        allowed_hosts = {_host(start)}
 
         pages: list[FetchedPage] = []
+        failures: list[tuple[str, str]] = []
         visited: set[str] = set()
         queue: deque[str] = deque([start])
 
@@ -98,21 +117,24 @@ class WebsiteFetcher:
 
             if robots is not None and not robots.can_fetch(user_agent, url):
                 logger.info("research.robots_blocked url=%s", url)
+                failures.append((url, "robots blocked"))
                 continue
 
-            page = self._load_page(url)
+            page, reason = self._load_page(url)
             if page is None:
+                failures.append((url, reason))
                 continue
             pages.append(page)
             if not page.from_cache and self.settings.request_delay_seconds > 0:
                 time.sleep(self.settings.request_delay_seconds)
 
-            for link in extract_links(url, page.html):
-                if _origin(link) == origin and link not in visited:
+            allowed_hosts.add(_host(page.url))
+            for link in extract_links(page.url, page.html):
+                if _host(link) in allowed_hosts and link not in visited:
                     queue.append(link)
 
         logger.info("research.fetch_complete url=%s pages=%s", start, len(pages))
-        return pages
+        return FetchOutcome(pages=pages, failures=failures)
 
     # --- robots.txt -----------------------------------------------------
 
@@ -136,10 +158,10 @@ class WebsiteFetcher:
 
     # --- page loading + cache -------------------------------------------
 
-    def _load_page(self, url: str) -> FetchedPage | None:
+    def _load_page(self, url: str) -> tuple[FetchedPage | None, str]:
         cached = self._read_cache(url)
         if cached is not None:
-            return replace(cached, from_cache=True)
+            return replace(cached, from_cache=True), ""
         try:
             response = self.session.get(
                 url,
@@ -147,25 +169,29 @@ class WebsiteFetcher:
                 timeout=self.settings.http_timeout,
             )
         except Exception as exc:  # noqa: BLE001 - one bad page must not abort a site
-            logger.warning("research.fetch_failed url=%s error=%s", url, exc)
-            return None
+            detail = " ".join(str(exc).split())
+            logger.warning("research.fetch_failed url=%s error=%s", url, detail)
+            return None, f"request error: {detail}"
         if response.status_code != 200:
             logger.info("research.http_error url=%s status=%s", url, response.status_code)
-            return None
+            return None, f"HTTP {response.status_code}"
         content_type = str(response.headers.get("Content-Type", "")).lower()
         if content_type and "html" not in content_type:
             logger.info("research.skipped_non_html url=%s type=%s", url, content_type)
-            return None
+            return None, f"non-html content: {content_type}"
         html = str(response.text)
+        # Provenance is the final URL after redirects, not the requested one.
+        final_url = str(getattr(response, "url", "") or url)
         page = FetchedPage(
-            url=url,
+            url=final_url,
             status=response.status_code,
             text=html_to_text(html),
             html=html,
             fetched_at=utc_now(),
         )
-        self._write_cache(page)
-        return page
+        # Cache under the requested URL so re-runs hit without re-fetching.
+        self._write_cache(url, page)
+        return page, ""
 
     def _cache_path(self, url: str) -> Path:
         digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:40]
@@ -192,10 +218,10 @@ class WebsiteFetcher:
             from_cache=True,
         )
 
-    def _write_cache(self, page: FetchedPage) -> None:
+    def _write_cache(self, request_url: str, page: FetchedPage) -> None:
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            self._cache_path(page.url).write_text(
+            self._cache_path(request_url).write_text(
                 json.dumps(
                     {
                         "url": page.url,
@@ -208,7 +234,7 @@ class WebsiteFetcher:
                 encoding="utf-8",
             )
         except OSError as exc:
-            logger.warning("research.cache_write_failed url=%s error=%s", page.url, exc)
+            logger.warning("research.cache_write_failed url=%s error=%s", request_url, exc)
 
 
-__all__ = ["FetchedPage", "WebsiteFetcher", "normalize_url"]
+__all__ = ["FetchOutcome", "FetchedPage", "WebsiteFetcher", "normalize_url"]

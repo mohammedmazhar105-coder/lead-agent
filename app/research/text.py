@@ -61,6 +61,13 @@ def html_to_text(html: str) -> str:
     return " ".join(" ".join(scanner.chunks).split())
 
 
+def _same_host(host_a: str, host_b: str) -> bool:
+    """Compare netlocs ignoring a leading ``www.`` (www and bare are one site)."""
+    stripped_a = host_a[4:] if host_a.startswith("www.") else host_a
+    stripped_b = host_b[4:] if host_b.startswith("www.") else host_b
+    return stripped_a == stripped_b
+
+
 def extract_links(base_url: str, html: str) -> list[str]:
     """Absolute, same-host, non-asset http(s) links found in ``html``."""
     scanner = _scan(html or "")
@@ -74,7 +81,7 @@ def extract_links(base_url: str, html: str) -> list[str]:
         parsed = urlparse(absolute)
         if parsed.scheme not in ("http", "https"):
             continue
-        if parsed.netloc.lower() != base.netloc.lower():
+        if not _same_host(parsed.netloc.lower(), base.netloc.lower()):
             continue
         path = parsed.path.lower()
         if path.endswith(ASSET_EXTENSIONS):

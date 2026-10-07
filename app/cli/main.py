@@ -158,22 +158,34 @@ def _cmd_discover(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def _cmd_research(args: argparse.Namespace, settings: Settings) -> int:
+    failed = False
     database, repository = _open_repository(settings)
     try:
         for business_id in _targets(args, repository):
             result = research_business(repository, business_id, settings)
             if result.skipped_reason:
                 print(f"business_id={business_id} skipped={result.skipped_reason}")
+            elif result.pages_fetched == 0:
+                # A website that yielded no pages and no skips is a failed
+                # research: surface it loudly instead of reporting success.
+                print(
+                    f"business_id={business_id} research_failed "
+                    f"pages=0 signals={result.signals_added} "
+                    f"fetch_failures={result.fetch_failures}",
+                    file=sys.stderr,
+                )
+                failed = True
             else:
                 print(
                     f"business_id={business_id} pages={result.pages_fetched} "
-                    f"signals={result.signals_added}"
+                    f"signals={result.signals_added} "
+                    f"fetch_failures={result.fetch_failures}"
                 )
     except LookupError:
         raise
     finally:
         database.close()
-    return 0
+    return 1 if failed else 0
 
 
 def _cmd_score(args: argparse.Namespace, settings: Settings) -> int:
