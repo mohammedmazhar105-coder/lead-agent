@@ -12,7 +12,15 @@ from typing import Any
 from app.config.defaults import load_categories, load_scoring
 from app.config.settings import Settings
 from app.database.repository import Repository, utc_now
-from app.models import Business, Classification, Confidence, LeadScore, Location, ScoreContribution, Signal
+from app.models import (
+    Business,
+    Classification,
+    Confidence,
+    LeadScore,
+    Location,
+    ScoreContribution,
+    Signal,
+)
 
 _CONFIDENCE_RANK = {
     Confidence.UNKNOWN: 0,
@@ -95,7 +103,9 @@ def build_facts(
     for signal in signals:
         fact_name = signal_to_fact.get(signal.key, signal.key)
         current = best.get(fact_name)
-        if current is None or _CONFIDENCE_RANK[signal.confidence] > _CONFIDENCE_RANK[current.confidence]:
+        if current is None or _CONFIDENCE_RANK[signal.confidence] > (
+            _CONFIDENCE_RANK[current.confidence]
+        ):
             best[fact_name] = signal
 
     for fact_name, signal in best.items():

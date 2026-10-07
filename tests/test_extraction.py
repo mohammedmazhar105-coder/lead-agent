@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from app.config.defaults import load_signal_rules
 from app.database.repository import Repository
 from app.extraction.extractor import extract_signals, metadata_signals
-from app.config.defaults import load_signal_rules
 from app.models import Business, Confidence, Location, SignalCategory
 
 

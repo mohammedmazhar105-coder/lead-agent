@@ -80,7 +80,13 @@ def test_select_package_not_enterprise_below_thresholds() -> None:
 def test_select_package_unknown_requirement_raises() -> None:
     config = {
         "packages": [
-            {"id": "x", "name": "X", "price_usd": 1, "priority": 1, "requirements": {"any": [{"bogus_key": 1}]}}
+            {
+                "id": "x",
+                "name": "X",
+                "price_usd": 1,
+                "priority": 1,
+                "requirements": {"any": [{"bogus_key": 1}]},
+            }
         ]
     }
     with pytest.raises(ValueError, match="bogus_key"):
@@ -143,7 +149,9 @@ def _ctx(
     )
 
 
-def _signal(key: str, category: SignalCategory, confidence: Confidence, evidence: str = "") -> Signal:
+def _signal(
+    key: str, category: SignalCategory, confidence: Confidence, evidence: str = ""
+) -> Signal:
     return Signal(
         business_id=1,
         category=category,
@@ -195,7 +203,12 @@ def test_analyze_rules_confidence_is_weakest_cited() -> None:
     business = Business(id=1, name="Glow", category="med spa", country="US")
     signals = [
         _signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED),
-        _signal("manual_booking_language", SignalCategory.OPERATIONAL, Confidence.INFERRED, "dm to book"),
+        _signal(
+            "manual_booking_language",
+            SignalCategory.OPERATIONAL,
+            Confidence.INFERRED,
+            "dm to book",
+        ),
     ]
     result = analyze_rules(_ctx(business, _score(60), signals))
     assert result.confidence == Confidence.INFERRED
@@ -305,7 +318,11 @@ def _ai_context() -> AnalysisContext:
     return _ctx(
         business,
         _score(60),
-        [_signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED, "call us to book")],
+        [
+            _signal(
+                "call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED, "call us to book"
+            )
+        ],
     )
 
 

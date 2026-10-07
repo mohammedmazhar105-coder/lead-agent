@@ -1,0 +1,44 @@
+{
+  "businesses": [
+    {
+      "name": "Radiance Med Spa",
+      "website": "https://radiance.example/",
+      "phone": "+1 512 555-0142",
+      "address": "410 Congress Ave",
+      "city": "Austin",
+      "region": "TX",
+      "country": "US",
+      "category": "med spa",
+      "source": "fixture",
+      "source_url": "https://data.example/radiance",
+      "locations": [
+        {"name": "Radiance Med Spa Downtown", "city": "Austin", "country": "US"},
+        {"name": "Radiance Med Spa North", "city": "Austin", "country": "US"}
+      ]
+    },
+    {
+      "name": "Serenity Wellness Studio",
+      "website": "https://serenity.example/",
+      "phone": "+1 512 555-0198",
+      "address": "2200 Barton Springs Rd",
+      "city": "Austin",
+      "region": "TX",
+      "country": "US",
+      "category": "wellness",
+      "source": "fixture",
+      "source_url": "https://data.example/serenity"
+    },
+    {
+      "name": "Luxe Hair Lounge",
+      "website": "",
+      "phone": "+1 512 555-0177",
+      "address": "800 S Lamar Blvd",
+      "city": "Austin",
+      "region": "TX",
+      "country": "US",
+      "category": "salon",
+      "source": "fixture",
+      "source_url": "https://data.example/luxe"
+    }
+  ]
+}

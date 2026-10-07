@@ -33,7 +33,12 @@ def test_fixture_provider_filters_and_limits(tmp_path: Path) -> None:
             {
                 "businesses": [
                     {"name": "A Med Spa", "city": "Austin", "country": "US", "category": "med spa"},
-                    {"name": "B Salon", "city": "Houston", "country": "US", "category": "beauty salon"},
+                    {
+                        "name": "B Salon",
+                        "city": "Houston",
+                        "country": "US",
+                        "category": "beauty salon",
+                    },
                     {"name": "C Spa", "city": "Manchester", "country": "UK", "category": "spa"},
                     {"name": "D Med Spa", "city": "Austin", "country": "US", "category": "med spa"},
                 ]
@@ -51,7 +56,9 @@ def test_fixture_provider_filters_and_limits(tmp_path: Path) -> None:
 def test_fixture_provider_respects_limit(tmp_path: Path) -> None:
     fixture = tmp_path / "businesses.json"
     fixture.write_text(
-        json.dumps({"businesses": [{"name": f"B{i}", "city": "X", "country": "US"} for i in range(10)]}),
+        json.dumps(
+            {"businesses": [{"name": f"B{i}", "city": "X", "country": "US"} for i in range(10)]}
+        ),
         encoding="utf-8",
     )
     provider = get_provider("fixture", Settings(fixture_file=str(fixture)))

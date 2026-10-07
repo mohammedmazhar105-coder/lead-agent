@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from app.config.defaults import load_categories
@@ -25,7 +23,9 @@ def test_build_overpass_query_uses_category_tags() -> None:
 
 def test_build_overpass_query_falls_back_to_default_tags() -> None:
     config = load_categories()
-    query = build_overpass_query("unmapped category xyz", 51.5, -0.1, config, radius_m=3000, limit=10)
+    query = build_overpass_query(
+        "unmapped category xyz", 51.5, -0.1, config, radius_m=3000, limit=10
+    )
     assert "hairdresser" in query
     assert "beauty" in query
 
@@ -86,7 +86,8 @@ def test_parse_overpass_groups_multiple_locations() -> None:
             },
         ]
     }
-    result = parse_overpass(payload, request=DiscoveryRequest(country="US", city="Austin", category="med spa"))
+    request = DiscoveryRequest(country="US", city="Austin", category="med spa")
+    result = parse_overpass(payload, request=request)
     by_name = {b.name: b for b in result}
     assert set(by_name) == {"Glow Med Spa", "Luxe Nails"}
     glow = by_name["Glow Med Spa"]
@@ -100,7 +101,9 @@ def test_parse_overpass_groups_multiple_locations() -> None:
 
 
 def test_parse_overpass_omits_nameless_entries() -> None:
-    payload = {"elements": [{"type": "node", "id": 9, "lat": 1.0, "lon": 2.0, "tags": {"phone": "x"}}]}
+    payload = {
+        "elements": [{"type": "node", "id": 9, "lat": 1.0, "lon": 2.0, "tags": {"phone": "x"}}]
+    }
     assert parse_overpass(payload, DiscoveryRequest(country="US")) == []
 
 

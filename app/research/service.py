@@ -41,7 +41,12 @@ def research_business(
         raise LookupError(f"business {business_id} not found")
     if not business.website:
         logger.info("research.skipped business_id=%s reason=no_website", business_id)
-        return ResearchResult(business_id=business_id, pages_fetched=0, signals_added=0, skipped_reason="no website")
+        return ResearchResult(
+            business_id=business_id,
+            pages_fetched=0,
+            signals_added=0,
+            skipped_reason="no website",
+        )
 
     if fetcher is None:
         from app.research.fetcher import WebsiteFetcher

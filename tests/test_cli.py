@@ -8,7 +8,7 @@ from app.cli.main import main
 from app.config.settings import Settings
 from app.database.db import Database
 from app.database.repository import Repository
-from app.models import Business, Classification, Confidence, Signal, SignalCategory
+from app.models import Business, Confidence, Signal, SignalCategory
 
 
 @pytest.fixture
@@ -77,7 +77,8 @@ def test_cli_score_and_show(settings, tmp_path, capsys) -> None:
         tmp_path / "fixture.json",
         [{"name": "Glow Spa", "city": "Austin", "country": "US", "category": "spa"}],
     )
-    assert main(["discover", "--country", "US", "--category", "spa", "--provider", "fixture"], settings=settings) == 0
+    args = ["discover", "--country", "US", "--category", "spa", "--provider", "fixture"]
+    assert main(args, settings=settings) == 0
     repo = _open_repo(settings)
     business = repo.list_businesses()[0]
 
@@ -103,7 +104,8 @@ def test_cli_research_skips_without_website(settings, tmp_path, capsys) -> None:
         tmp_path / "fixture.json",
         [{"name": "NoSite", "city": "Austin", "country": "US", "category": "spa"}],
     )
-    assert main(["discover", "--country", "US", "--category", "spa", "--provider", "fixture"], settings=settings) == 0
+    args = ["discover", "--country", "US", "--category", "spa", "--provider", "fixture"]
+    assert main(args, settings=settings) == 0
     repo = _open_repo(settings)
     business = repo.list_businesses()[0]
     assert main(["research", "--business-id", str(business.id)], settings=settings) == 0

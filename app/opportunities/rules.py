@@ -10,7 +10,6 @@ from app.database.repository import utc_now
 from app.models import (
     AnalysisType,
     Business,
-    Classification,
     Confidence,
     LeadScore,
     Location,

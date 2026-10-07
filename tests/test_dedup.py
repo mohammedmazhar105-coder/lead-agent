@@ -53,7 +53,13 @@ def test_match_keys_combination() -> None:
 def test_dedup_by_domain_across_sources() -> None:
     repo = Repository(_db())
     repo.upsert_business(
-        Business(name="Glow Med Spa", domain="glowspa.example", city="Austin", country="US", source="overpass")
+        Business(
+            name="Glow Med Spa",
+            domain="glowspa.example",
+            city="Austin",
+            country="US",
+            source="overpass",
+        )
     )
     business, created = repo.upsert_business(
         Business(
@@ -71,7 +77,11 @@ def test_dedup_by_domain_across_sources() -> None:
 
 def test_dedup_by_name_and_city_across_sources() -> None:
     repo = Repository(_db())
-    repo.upsert_business(Business(name="Bella Hair Studio", city="Manchester", country="UK", source="overpass"))
+    repo.upsert_business(
+        Business(
+            name="Bella Hair Studio", city="Manchester", country="UK", source="overpass"
+        )
+    )
     business, created = repo.upsert_business(
         Business(name="bella hair studio", city="Manchester", country="UK", source="fixture")
     )
@@ -85,7 +95,13 @@ def test_dedup_by_phone() -> None:
         Business(name="Salon One", phone="+1 512 555 0100", city="Austin", country="US", source="a")
     )
     _, created = repo.upsert_business(
-        Business(name="Salon Uno", phone="(512) 555-0100", city="Round Rock", country="US", source="b")
+        Business(
+            name="Salon Uno",
+            phone="(512) 555-0100",
+            city="Round Rock",
+            country="US",
+            source="b",
+        )
     )
     assert created is False
     assert len(repo.list_businesses()) == 1
@@ -97,7 +113,13 @@ def test_dedup_by_address_and_city() -> None:
         Business(name="Zen Spa", address="123 Main St", city="Austin", country="US", source="a")
     )
     _, created = repo.upsert_business(
-        Business(name="Zen Wellness", address="123 main street", city="Austin", country="US", source="b")
+        Business(
+            name="Zen Wellness",
+            address="123 main street",
+            city="Austin",
+            country="US",
+            source="b",
+        )
     )
     assert created is False
     assert len(repo.list_businesses()) == 1
@@ -106,10 +128,22 @@ def test_dedup_by_address_and_city() -> None:
 def test_distinct_businesses_not_merged() -> None:
     repo = Repository(_db())
     repo.upsert_business(
-        Business(name="Glow Med Spa", domain="glowa.example", phone="+1 512 555 0100", city="Austin", country="US")
+        Business(
+            name="Glow Med Spa",
+            domain="glowa.example",
+            phone="+1 512 555 0100",
+            city="Austin",
+            country="US",
+        )
     )
     _, created = repo.upsert_business(
-        Business(name="Luxe Nail Bar", domain="luxea.example", phone="+1 512 555 0999", city="Austin", country="US")
+        Business(
+            name="Luxe Nail Bar",
+            domain="luxea.example",
+            phone="+1 512 555 0999",
+            city="Austin",
+            country="US",
+        )
     )
     assert created is True
     assert len(repo.list_businesses()) == 2
@@ -135,8 +169,8 @@ def test_no_identity_keys_means_no_false_merge() -> None:
 
 
 def _db():
-    from pathlib import Path
     import tempfile
+    from pathlib import Path
 
     from app.database.db import Database
 

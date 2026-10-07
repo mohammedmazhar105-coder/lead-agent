@@ -1,0 +1,131 @@
+# Lead Agent — Phase 1
+
+Local B2B **lead discovery, research, scoring and export** for appointment-based
+businesses (salons, med spas, wellness studios) in the US and UK.
+
+Phase 1 is a Python/SQLite CLI. It discovers businesses, fetches their public
+websites politely, extracts evidence-backed signals, scores them, recommends an
+automation package and exports the results to CSV/JSON.
+
+## What it deliberately does NOT do
+
+- No email/WhatsApp/SMS/LinkedIn messaging or outreach of any kind
+- No contact harvesting (no scraping of personal emails or phone lists for outreach)
+- No CAPTCHA/paywall/auth bypass and no aggressive scraping
+- No invented facts: every signal carries evidence; confidence is capped at
+  `INFERRED` for AI-assisted output (`VERIFIED` / `INFERRED` / `UNKNOWN` only)
+
+## Install
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt -r requirements-dev.txt
+copy .env.example .env        # then edit values (never commit .env)
+```
+
+## Quick start (offline demo)
+
+```powershell
+# 1. Discover businesses from the bundled demo fixture (no network)
+python main.py discover --country US --city Austin --fixture examples/demo_fixture.json
+
+# 2. Fetch websites + extract signals (robots.txt respected, rate-limited, cached)
+python main.py research --all
+
+# 3. Score from recorded evidence + recommend a package
+python main.py score --all
+python main.py analyze --all
+
+# 4. Inspect one business
+python main.py show --business-id 1
+
+# 5. Export
+python main.py export --format both      # writes leads_<timestamp>.csv/.json
+
+# 6. List packages
+python main.py packages
+```
+
+Real discovery uses OpenStreetMap/Overpass (no API key):
+
+```powershell
+python main.py discover --country US --region TX --city Austin --category "med spa" --limit 25
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `discover` | Find businesses (`--provider overpass\|fixture`, `--country`, `--city`, `--region`, `--category`, `--limit`, `--fixture`) |
+| `research` | Fetch websites and extract signals (`--business-id` or `--all`) |
+| `score` | Evidence-based scoring (`--business-id` or `--all`) |
+| `analyze` | Rule-based opportunity analysis; `--ai` for AI analysis (opt-in) |
+| `show` | Full record for one business (`--business-id`) |
+| `export` | CSV/JSON lead export (`--format csv\|json\|both`) |
+| `packages` | Automation packages and prices |
+
+Exit codes: `0` success, `1` handled error (message on stderr), `2` usage error.
+
+## How scoring works
+
+Four components × 25 points (fit / complexity / automation / buying intent),
+each scaled by evidence confidence (`VERIFIED ×1.0`, `INFERRED ×0.5`,
+`UNKNOWN ×0.0`) and capped at 25, then rounded half-up per component.
+
+| Total | Classification |
+|---|---|
+| 80–100 | HOT |
+| 65–79 | WARM |
+| 50–64 | POSSIBLE |
+| 0–49 | LOW PRIORITY |
+
+All thresholds, weights, category mappings, signal rules and package
+requirements live in JSON under `app/config/defaults/` — no magic constants in
+code. Override with `LEAD_AGENT_SCORING_FILE`, `LEAD_AGENT_PACKAGES_FILE`,
+`LEAD_AGENT_SIGNAL_RULES_FILE`, `LEAD_AGENT_CATEGORIES_FILE`.
+
+## AI (optional, off by default)
+
+AI analysis only runs with **both** `--ai` on the command **and**
+`LEAD_AGENT_AI_ENABLED=true`. Any OpenAI-compatible endpoint works
+(`LEAD_AGENT_AI_BASE_URL`, e.g. OpenRouter or local Ollama). AI output is
+validated against a strict schema, grounded against recorded signals, and is
+never allowed to exceed `INFERRED` confidence. `LEAD_AGENT_AI_MAX_CALLS` caps
+cost per invocation.
+
+## Politeness / research ethics
+
+- `robots.txt` honored (`LEAD_AGENT_RESPECT_ROBOTS=true`)
+- Configurable delay between requests (`LEAD_AGENT_REQUEST_DELAY_SECONDS=1.0`)
+- Identifiable `LEAD_AGENT_USER_AGENT` with contact placeholder — set a real one
+- Response cache with TTL (`LEAD_AGENT_CACHE_TTL_SECONDS`), bounded pages/site
+- Bounded timeouts on every request
+
+## Development
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 136 tests
+.\.venv\Scripts\python.exe -m pytest tests/ -q --cov=app                # coverage
+.\.venv\Scripts\python.exe -m ruff check .                              # lint
+.\.venv\Scripts\python.exe -m mypy app                                  # types
+```
+
+Development follows TDD: each feature stage commits failing tests first
+(`test: ...`), then the minimal implementation (`feat: ...`).
+
+## Layout
+
+```
+app/
+  cli/            # CLI entry (thin wrappers only)
+  config/         # settings + JSON defaults (scoring, packages, rules...)
+  database/       # SQLite schema, repository, deduplication
+  discovery/      # providers: overpass (OSM), fixture (offline)
+  research/       # robots-aware fetcher, HTML→text, research service
+  extraction/     # rule-based signal extraction with evidence spans
+  scoring/        # evidence-based scoring engine
+  opportunities/  # packages, grounding, rule + AI analyzers
+  exporters/      # lead rows → CSV / JSON
+examples/         # demo fixture for offline runs
+tests/            # unit + integration tests (TDD suites per stage)
+```

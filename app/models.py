@@ -7,7 +7,7 @@ in this system may upgrade an ``INFERRED`` observation to ``VERIFIED``.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
 

@@ -171,7 +171,9 @@ def test_lead_score_roundtrip(db: Database) -> None:
 
 def test_opportunity_roundtrip(db: Database) -> None:
     repo = Repository(db)
-    business, _ = repo.upsert_business(Business(name="Wellness Hub", city="UK-London", country="UK"))
+    business, _ = repo.upsert_business(
+        Business(name="Wellness Hub", city="UK-London", country="UK")
+    )
     assert business.id is not None
     repo.save_opportunity(
         Opportunity(

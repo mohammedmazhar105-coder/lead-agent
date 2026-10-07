@@ -97,6 +97,7 @@ class Repository:
             ),
         )
         self.connection.commit()
+        assert cursor.lastrowid is not None
         created = self.get_business(int(cursor.lastrowid))
         assert created is not None
         return created, True
@@ -219,7 +220,9 @@ class Repository:
     def add_source(self, source: SourceRecord) -> SourceRecord:
         cursor = self.connection.execute(
             """
-            INSERT INTO sources (business_id, source_type, source_url, provider, summary, retrieved_at)
+            INSERT INTO sources (
+                business_id, source_type, source_url, provider, summary, retrieved_at
+            )
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
@@ -232,6 +235,7 @@ class Repository:
             ),
         )
         self.connection.commit()
+        assert cursor.lastrowid is not None
         return SourceRecord(
             id=int(cursor.lastrowid),
             business_id=source.business_id,
@@ -293,6 +297,7 @@ class Repository:
                 (signal.business_id, signal.key, signal.source_url),
             ).fetchone()
         else:
+            assert cursor.lastrowid is not None
             row = self.connection.execute(
                 "SELECT * FROM signals WHERE id = ?", (int(cursor.lastrowid),)
             ).fetchone()
@@ -328,7 +333,10 @@ class Repository:
             ),
         )
         self.connection.commit()
-        return self.get_score(int(cursor.lastrowid))  # type: ignore[return-value]
+        assert cursor.lastrowid is not None
+        saved = self.get_score(int(cursor.lastrowid))
+        assert saved is not None
+        return saved
 
     def get_score(self, score_id: int) -> LeadScore | None:
         row = self.connection.execute(
@@ -372,6 +380,7 @@ class Repository:
             ),
         )
         self.connection.commit()
+        assert opportunity.business_id is not None
         return (
             self.opportunity_for(opportunity.business_id, opportunity.analysis_type)
             or opportunity

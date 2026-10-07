@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Sequence
 
 from app.config.defaults import load_packages
 from app.config.settings import Settings
@@ -132,11 +133,12 @@ def _targets(args: argparse.Namespace, repository: Repository) -> list[int]:
 
 
 def _cmd_discover(args: argparse.Namespace, settings: Settings) -> int:
+    provider_name = args.provider or settings.discovery_provider
     if args.fixture:
-        from dataclasses import replace
-
         settings = replace(settings, fixture_file=args.fixture)
-    provider = get_provider(args.provider or settings.discovery_provider, settings)
+        if not args.provider:
+            provider_name = "fixture"
+    provider = get_provider(provider_name, settings)
     request = DiscoveryRequest(
         country=args.country,
         region=args.region,
@@ -216,6 +218,7 @@ def _cmd_show(args: argparse.Namespace, settings: Settings) -> int:
         business = repository.get_business(args.business_id)
         if business is None:
             raise LookupError(f"business {args.business_id} not found")
+        assert business.id is not None
         print(f"business_id={business.id} name={business.name!r}")
         print(
             f"category={business.category!r} city={business.city!r} "

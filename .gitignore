@@ -22,6 +22,12 @@ data/exports/
 *.log
 logs/
 
+# Test / coverage artifacts
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+
 # OS / editor
 .DS_Store
 Thumbs.db
