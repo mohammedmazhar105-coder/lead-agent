@@ -26,7 +26,7 @@ def build_context(
     if business is None:
         raise LookupError(f"business {business_id} not found")
     score = repository.latest_score(business_id)
-    if score is None:
+    if score is None or repository.is_score_stale(business_id):
         score = score_business(repository, business_id, settings)
     rules = load_signal_rules(settings.signal_rules_file or None)
     return AnalysisContext(

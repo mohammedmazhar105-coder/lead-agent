@@ -356,6 +356,28 @@ class Repository:
         ).fetchone()
         return _row_to_score(row) if row else None
 
+    def latest_observed_at(self, business_id: int) -> str:
+        """Most recent evidence timestamp (signals and sources) for a business."""
+        row = self.connection.execute(
+            """
+            SELECT MAX(ts) FROM (
+                SELECT MAX(observed_at) AS ts FROM signals WHERE business_id = ?
+                UNION ALL
+                SELECT MAX(retrieved_at) AS ts FROM sources WHERE business_id = ?
+            )
+            """,
+            (business_id, business_id),
+        ).fetchone()
+        return str(row[0] or "")
+
+    def is_score_stale(self, business_id: int) -> bool:
+        """True when a stored score predates the newest recorded evidence."""
+        score = self.latest_score(business_id)
+        if score is None:
+            return False
+        latest = self.latest_observed_at(business_id)
+        return bool(latest) and latest > score.scored_at
+
     # --- opportunities --------------------------------------------------
 
     def save_opportunity(self, opportunity: Opportunity) -> Opportunity:
