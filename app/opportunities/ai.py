@@ -67,7 +67,7 @@ class AIAnalyzer:
                     "Authorization": f"Bearer {settings.ai_api_key}",
                     "Content-Type": "application/json",
                 },
-                timeout=settings.http_timeout,
+                timeout=settings.ai_timeout,
             )
         except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
             raise ValueError(f"AI request failed: {exc}") from exc

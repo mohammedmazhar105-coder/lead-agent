@@ -98,6 +98,9 @@ class Settings:
     ai_model: str = "gpt-4o-mini"
     ai_max_tokens: int = 1500
     ai_max_calls: int = 10
+    # AI generation is not a quick HTTP fetch: local models can take minutes,
+    # so AI requests get their own generous timeout instead of http_timeout.
+    ai_timeout: int = 600
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, dotenv_path: str = ".env") -> Settings:
@@ -131,6 +134,7 @@ class Settings:
             ai_model=_get_str(env, "LEAD_AGENT_AI_MODEL", "gpt-4o-mini"),
             ai_max_tokens=_get_int(env, "LEAD_AGENT_AI_MAX_TOKENS", 1500),
             ai_max_calls=_get_int(env, "LEAD_AGENT_AI_MAX_CALLS", 10),
+            ai_timeout=_get_int(env, "LEAD_AGENT_AI_TIMEOUT", 600),
         )
 
 
