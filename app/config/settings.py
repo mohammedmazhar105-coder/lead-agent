@@ -101,6 +101,8 @@ class Settings:
     # AI generation is not a quick HTTP fetch: local models can take minutes,
     # so AI requests get their own generous timeout instead of http_timeout.
     ai_timeout: int = 600
+    # Reuse prior AI responses keyed by evidence hash (opt-in, off by default).
+    ai_cache_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, dotenv_path: str = ".env") -> Settings:
@@ -135,6 +137,7 @@ class Settings:
             ai_max_tokens=_get_int(env, "LEAD_AGENT_AI_MAX_TOKENS", 1500),
             ai_max_calls=_get_int(env, "LEAD_AGENT_AI_MAX_CALLS", 10),
             ai_timeout=_get_int(env, "LEAD_AGENT_AI_TIMEOUT", 600),
+            ai_cache_enabled=_get_bool(env, "LEAD_AGENT_AI_CACHE_ENABLED", False),
         )
 
 

@@ -7,8 +7,12 @@ grounded against recorded signals and evidence, ungrounded claims are moved to
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from app.config.settings import Settings
 from app.database.repository import utc_now
@@ -28,6 +32,54 @@ _SYSTEM_PROMPT = (
     '{"pain_points": [...], "opportunities": [...], "recommended_solution": "..."}'
 )
 
+_FENCE_RE = re.compile(r"\A```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```\s*\Z", re.DOTALL)
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+class AiCallBudget:
+    """Hard cap on AI HTTP calls within a single CLI invocation."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = max(0, limit)
+        self.used = 0
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self.used)
+
+    def consume(self) -> None:
+        if self.used >= self.limit:
+            raise ValueError(f"AI call budget exhausted ({self.limit} call(s) per run)")
+        self.used += 1
+
+
+def _is_local_endpoint(base_url: str) -> bool:
+    """Local OpenAI-compatible servers (Ollama, LM Studio) need no API key."""
+    try:
+        host = urlparse(base_url).hostname or ""
+    except ValueError:
+        return False
+    host = host.lower().rstrip(".")
+    return host in _LOCAL_HOSTS or host.endswith(".local")
+
+
+def _parse_ai_json(content: object) -> dict[str, Any]:
+    """Parse model output as JSON, tolerating markdown code fences."""
+    if not isinstance(content, str):
+        raise ValueError("AI response was not valid JSON: missing content")
+    text = content.strip()
+    match = _FENCE_RE.match(text)
+    if match:
+        text = match.group(1).strip()
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"AI response was not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("AI response was not valid JSON: unexpected field types")
+    return parsed
+
 
 class AIAnalyzer:
     def __init__(self, settings: Settings, *, session: Any = None) -> None:
@@ -42,44 +94,58 @@ class AIAnalyzer:
             self._session = requests.Session()
         return self._session
 
-    def analyze(self, context: AnalysisContext) -> Opportunity:
+    def analyze(
+        self, context: AnalysisContext, *, budget: AiCallBudget | None = None
+    ) -> Opportunity:
         settings = self.settings
         if not settings.ai_enabled:
             raise ValueError("AI analysis is not enabled (set LEAD_AGENT_AI_ENABLED=true)")
-        if not settings.ai_api_key:
+        if not settings.ai_api_key and not _is_local_endpoint(settings.ai_base_url):
             raise ValueError("AI analysis requires an API key (LEAD_AGENT_AI_API_KEY)")
 
         choice = select_package(context.score, len(context.locations), context.packages_config)
+        prompt = self._evidence_prompt(context)
         payload = {
             "model": settings.ai_model,
             "temperature": 0,
             "max_tokens": settings.ai_max_tokens,
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": self._evidence_prompt(context)},
+                {"role": "user", "content": prompt},
             ],
         }
-        try:
-            response = self.session.post(
-                f"{settings.ai_base_url.rstrip('/')}/chat/completions",
-                json=payload,
-                headers={
-                    "Authorization": f"Bearer {settings.ai_api_key}",
-                    "Content-Type": "application/json",
-                },
-                timeout=settings.ai_timeout,
-            )
-        except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
-            raise ValueError(f"AI request failed: {exc}") from exc
-        if response.status_code != 200:
-            raise ValueError(f"AI request failed with status {response.status_code}")
+        headers = {"Content-Type": "application/json"}
+        if settings.ai_api_key:
+            headers["Authorization"] = f"Bearer {settings.ai_api_key}"
 
-        try:
-            data = response.json()
-            content = data["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            raise ValueError(f"AI response was not valid JSON: {exc}") from exc
+        cache_path = self._cache_path(prompt)
+        content: str | None = None
+        if cache_path is not None:
+            content = self._cache_read(cache_path)
+        fetched = content is None
+        if fetched:
+            if budget is not None:
+                budget.consume()
+            try:
+                response = self.session.post(
+                    f"{settings.ai_base_url.rstrip('/')}/chat/completions",
+                    json=payload,
+                    headers=headers,
+                    timeout=settings.ai_timeout,
+                )
+            except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
+                raise ValueError(f"AI request failed: {exc}") from exc
+            if response.status_code != 200:
+                raise ValueError(f"AI request failed with status {response.status_code}")
+
+            try:
+                data = response.json()
+                content = data["choices"][0]["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise ValueError(f"AI response was not valid JSON: {exc}") from exc
+        parsed = _parse_ai_json(content)
+        if fetched and cache_path is not None:
+            self._cache_write(cache_path, content or "")
 
         raw_pains = parsed.get("pain_points", [])
         raw_opportunities = parsed.get("opportunities", [])
@@ -136,6 +202,35 @@ class AIAnalyzer:
             created_at=utc_now(),
         )
 
+    def _cache_path(self, prompt: str) -> Path | None:
+        """Cache file for this evidence, or None when caching is disabled."""
+        if not self.settings.ai_cache_enabled:
+            return None
+        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        return Path(self.settings.cache_dir) / "ai" / f"{digest}.json"
+
+    @staticmethod
+    def _cache_read(path: Path) -> str | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        content = data.get("content")
+        return content if isinstance(content, str) else None
+
+    @staticmethod
+    def _cache_write(path: Path, content: str) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps({"content": content, "created_at": utc_now()}),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            logger.warning("ai.cache_write_failed path=%s error=%s", path, exc)
+
     @staticmethod
     def _evidence_prompt(context: AnalysisContext) -> str:
         lines = [
@@ -152,4 +247,4 @@ class AIAnalyzer:
         return "\n".join(lines)
 
 
-__all__ = ["AIAnalyzer"]
+__all__ = ["AIAnalyzer", "AiCallBudget"]

@@ -23,6 +23,7 @@ from app.exporters.csv_exporter import export_csv
 from app.exporters.json_exporter import export_json
 from app.exporters.leads import build_lead_rows
 from app.logging_utils import get_logger
+from app.opportunities.ai import AiCallBudget
 from app.opportunities.analyze import analyze_business
 from app.research.service import research_business
 from app.scoring.engine import score_business
@@ -218,11 +219,22 @@ def _cmd_score(args: argparse.Namespace, settings: Settings) -> int:
 
 def _cmd_analyze(args: argparse.Namespace, settings: Settings) -> int:
     database, repository = _open_repository(settings)
+    failed = False
+    budget = AiCallBudget(settings.ai_max_calls) if args.ai else None
     try:
         for business_id in _targets(args, repository):
-            opportunity = analyze_business(
-                repository, business_id, settings, use_ai=args.ai
-            )
+            try:
+                opportunity = analyze_business(
+                    repository, business_id, settings, use_ai=args.ai, budget=budget
+                )
+            except ValueError as exc:
+                print(
+                    f"business_id={business_id} analyze_failed error={exc}",
+                    file=sys.stderr,
+                )
+                logger.error("cli.analyze_failed business_id=%s error=%s", business_id, exc)
+                failed = True
+                continue
             print(
                 f"business_id={business_id} type={opportunity.analysis_type} "
                 f"package={opportunity.recommended_package} "
@@ -233,7 +245,7 @@ def _cmd_analyze(args: argparse.Namespace, settings: Settings) -> int:
             )
     finally:
         database.close()
-    return 0
+    return 1 if failed else 0
 
 
 def _cmd_show(args: argparse.Namespace, settings: Settings) -> int:

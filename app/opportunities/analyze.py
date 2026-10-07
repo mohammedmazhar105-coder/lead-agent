@@ -12,7 +12,7 @@ from app.config.settings import Settings
 from app.database.repository import Repository
 from app.logging_utils import get_logger
 from app.models import Opportunity
-from app.opportunities.ai import AIAnalyzer
+from app.opportunities.ai import AIAnalyzer, AiCallBudget
 from app.opportunities.rules import AnalysisContext, analyze_rules
 from app.scoring.engine import score_business
 
@@ -47,6 +47,7 @@ def analyze_business(
     settings: Settings,
     *,
     use_ai: bool = False,
+    budget: AiCallBudget | None = None,
 ) -> Opportunity:
     """Analyze a business and persist the result (rule analysis by default)."""
     context = build_context(repository, business_id, settings)
@@ -55,7 +56,7 @@ def analyze_business(
             raise ValueError(
                 "AI analysis is not enabled (set LEAD_AGENT_AI_ENABLED=true)"
             )
-        opportunity = AIAnalyzer(settings).analyze(context)
+        opportunity = AIAnalyzer(settings).analyze(context, budget=budget)
     else:
         opportunity = analyze_rules(context)
     saved = repository.save_opportunity(opportunity)
