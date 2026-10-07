@@ -1,5 +1,12 @@
 # Lead Agent — Phase 1 Implementation Report
 
+> **Historical document.** Written at HEAD `8c307d0`, before the Phase 1 audit
+> fixes. The issues the audit found (AI budget/cache/robustness, research
+> failure visibility, stale scores, score_stale export, unsupported-country
+> rejection, etc.) were fixed afterwards; see the `test:`/`fix:` commit pairs
+> on `main` after this report. Descriptions below reflect the code as it stood
+> then, not necessarily current behavior.
+
 **Date:** 2026-10-07 · **Branch:** `main` (local only, never pushed) · **HEAD:** `8c307d0`
 
 ---

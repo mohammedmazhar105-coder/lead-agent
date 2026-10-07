@@ -89,9 +89,20 @@ code. Override with `LEAD_AGENT_SCORING_FILE`, `LEAD_AGENT_PACKAGES_FILE`,
 AI analysis only runs with **both** `--ai` on the command **and**
 `LEAD_AGENT_AI_ENABLED=true`. Any OpenAI-compatible endpoint works
 (`LEAD_AGENT_AI_BASE_URL`, e.g. OpenRouter or local Ollama). AI output is
-validated against a strict schema, grounded against recorded signals, and is
-never allowed to exceed `INFERRED` confidence. `LEAD_AGENT_AI_MAX_CALLS` caps
-cost per invocation.
+validated against a strict schema (markdown code fences tolerated), grounded
+against recorded signals, and is never allowed to exceed `INFERRED`
+confidence. Details:
+
+- `LEAD_AGENT_AI_API_KEY` is required for remote endpoints; local endpoints
+  (`localhost`, `127.0.0.1`, `::1`, `.local`) work keyless
+- `LEAD_AGENT_AI_MAX_CALLS` caps AI HTTP calls per `analyze --ai` invocation;
+  cache hits do not consume budget
+- `LEAD_AGENT_AI_TIMEOUT` (default 600 s) applies to AI generation, which can
+  take minutes on local CPU models
+- `LEAD_AGENT_AI_CACHE_ENABLED=true` reuses prior AI responses keyed by a hash
+  of the evidence (off by default)
+- A failed business logs `analyze_failed ...` to stderr, remaining businesses
+  still run, and the command exits 1 — never a silent fallback to rule output
 
 ## Politeness / research ethics
 
@@ -104,7 +115,7 @@ cost per invocation.
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 136 tests
+.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 190 tests
 .\.venv\Scripts\python.exe -m pytest tests/ -q --cov=app                # coverage
 .\.venv\Scripts\python.exe -m ruff check .                              # lint
 .\.venv\Scripts\python.exe -m mypy app                                  # types
