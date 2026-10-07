@@ -1,0 +1,44 @@
+{
+  "rules": [
+    {
+      "fact": "booking_friction",
+      "when": "present",
+      "opportunity": "Replace phone booking with self-serve online scheduling"
+    },
+    {
+      "fact": "online_booking",
+      "when": "absent",
+      "opportunity": "Add online booking with automated reminders"
+    },
+    {
+      "fact": "contact_form",
+      "when": "present",
+      "opportunity": "Auto-qualify and route website enquiries"
+    },
+    {
+      "fact": "lead_capture",
+      "when": "present",
+      "opportunity": "Automated follow-up for consultation requests"
+    },
+    {
+      "fact": "faq_burden",
+      "when": "present",
+      "opportunity": "Self-serve FAQ assistant for repetitive questions"
+    },
+    {
+      "fact": "manual_process",
+      "when": "present",
+      "opportunity": "Digitize manual confirmation workflows"
+    },
+    {
+      "fact": "review_pain",
+      "when": "present",
+      "opportunity": "Review monitoring with rapid-response workflow"
+    },
+    {
+      "fact": "multiple_locations",
+      "when": "present",
+      "opportunity": "Unified multi-location scheduling and customer records"
+    }
+  ]
+}

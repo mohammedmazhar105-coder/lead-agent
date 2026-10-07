@@ -52,4 +52,19 @@ def load_signal_rules(override: str | Path | None = None) -> list[dict[str, Any]
     return data
 
 
-__all__ = ["DEFAULT_DIR", "load_categories", "load_packages", "load_scoring", "load_signal_rules"]
+def load_opportunities(override: str | Path | None = None) -> dict[str, Any]:
+    """Rules mapping observed facts to automation opportunities."""
+    data = _load_json(_resolve(override, "opportunities.json"))
+    if not isinstance(data, dict) or "rules" not in data:
+        raise ValueError("opportunities.json must be an object with a 'rules' array")
+    return data
+
+
+__all__ = [
+    "DEFAULT_DIR",
+    "load_categories",
+    "load_opportunities",
+    "load_packages",
+    "load_scoring",
+    "load_signal_rules",
+]

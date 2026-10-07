@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.config.defaults import load_opportunities, load_packages, load_signal_rules
+from app.config.settings import Settings
+from app.database.repository import Repository
+from app.models import (
+    AnalysisType,
+    Business,
+    Classification,
+    Confidence,
+    LeadScore,
+    Location,
+    Signal,
+    SignalCategory,
+)
+from app.opportunities.ai import AIAnalyzer
+from app.opportunities.analyze import analyze_business
+from app.opportunities.grounding import ground_claims
+from app.opportunities.packages import select_package
+from app.opportunities.rules import AnalysisContext, analyze_rules
+
+
+def _score(total: int, *, complexity: int = 0) -> LeadScore:
+    return LeadScore(
+        business_id=1,
+        total=total,
+        classification=Classification.WARM if total >= 65 else Classification.POSSIBLE,
+        complexity=complexity,
+    )
+
+
+# --- package selection ----------------------------------------------------
+
+
+def test_select_package_enterprise_by_score() -> None:
+    choice = select_package(_score(85, complexity=20), 1, load_packages())
+    assert choice.id == "enterprise"
+    assert choice.price_usd == 1200
+    assert choice.monthly_value_usd == 800
+
+
+def test_select_package_enterprise_by_locations() -> None:
+    choice = select_package(_score(50), 6, load_packages())
+    assert choice.id == "enterprise"
+
+
+def test_select_package_multi_by_score() -> None:
+    choice = select_package(_score(70), 1, load_packages())
+    assert choice.id == "multi_location"
+    assert choice.price_usd == 1000
+    assert choice.monthly_value_usd == 650
+
+
+def test_select_package_multi_by_locations() -> None:
+    choice = select_package(_score(40), 3, load_packages())
+    assert choice.id == "multi_location"
+
+
+def test_select_package_boundary_64_is_basic() -> None:
+    choice = select_package(_score(64), 1, load_packages())
+    assert choice.id == "basic"
+    assert choice.price_usd == 500
+    assert choice.monthly_value_usd == 300
+
+
+def test_select_package_boundary_65_is_multi() -> None:
+    choice = select_package(_score(65), 1, load_packages())
+    assert choice.id == "multi_location"
+
+
+def test_select_package_not_enterprise_below_thresholds() -> None:
+    choice = select_package(_score(79, complexity=17), 1, load_packages())
+    assert choice.id == "multi_location"
+
+
+def test_select_package_unknown_requirement_raises() -> None:
+    config = {
+        "packages": [
+            {"id": "x", "name": "X", "price_usd": 1, "priority": 1, "requirements": {"any": [{"bogus_key": 1}]}}
+        ]
+    }
+    with pytest.raises(ValueError, match="bogus_key"):
+        select_package(_score(50), 1, config)
+
+
+# --- grounding ------------------------------------------------------------
+
+
+def test_ground_claims_keeps_signal_key_claims() -> None:
+    grounded, ungrounded = ground_claims(
+        ["Manual phone booking friction observed (call_to_book) needs automation"],
+        signal_keys=["call_to_book"],
+        evidence=[],
+    )
+    assert len(grounded) == 1
+    assert ungrounded == []
+
+
+def test_ground_claims_flags_ungrounded_claims() -> None:
+    grounded, ungrounded = ground_claims(
+        ["They already use an enterprise AI CRM platform"],
+        signal_keys=["call_to_book"],
+        evidence=["please call us to book"],
+    )
+    assert grounded == []
+    assert len(ungrounded) == 1
+
+
+def test_ground_claims_matches_evidence_tokens() -> None:
+    grounded, ungrounded = ground_claims(
+        ["Contact form routing is missing"],
+        signal_keys=[],
+        evidence=["contact form receives enquiries daily"],
+    )
+    assert len(grounded) == 1
+    assert ungrounded == []
+
+
+# --- rule-based analyzer --------------------------------------------------
+
+
+def _ctx(
+    business: Business,
+    score: LeadScore,
+    signals: list[Signal],
+    locations: list[Location] | None = None,
+) -> AnalysisContext:
+    from app.config.defaults import load_categories, load_scoring
+
+    return AnalysisContext(
+        business=business,
+        score=score,
+        signals=tuple(signals),
+        locations=tuple(locations or []),
+        packages_config=load_packages(),
+        scoring_config=load_scoring(),
+        categories_config=load_categories(),
+        label_by_key={r["key"]: r.get("label", r["key"]) for r in load_signal_rules()},
+    )
+
+
+def _signal(key: str, category: SignalCategory, confidence: Confidence, evidence: str = "") -> Signal:
+    return Signal(
+        business_id=1,
+        category=category,
+        key=key,
+        value=key,
+        evidence=evidence or f"{key} evidence",
+        confidence=confidence,
+        source_url="https://example.com/",
+    )
+
+
+def test_analyze_rules_pains_only_from_operational_signals() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    signals = [
+        _signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED, "call us to book"),
+        _signal("hiring", SignalCategory.BUYING, Confidence.VERIFIED, "now hiring"),
+    ]
+    result = analyze_rules(_ctx(business, _score(60), signals))
+    assert len(result.pain_points) == 1
+    assert "phone" in result.pain_points[0].lower()
+    assert "call us to book" in result.pain_points[0]
+    assert AnalysisType.RULE == result.analysis_type
+
+
+def test_analyze_rules_opportunities_from_facts() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    signals = [
+        _signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED),
+        _signal("contact_form", SignalCategory.OPERATIONAL, Confidence.VERIFIED),
+    ]
+    result = analyze_rules(_ctx(business, _score(60), signals))
+    joined = " | ".join(result.opportunities)
+    assert "online scheduling" in joined
+    assert "Add online booking" in joined
+    assert "route website enquiries" in joined
+    assert result.ungrounded_claims == ()
+
+
+def test_analyze_rules_selects_package_and_values() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    result = analyze_rules(_ctx(business, _score(65), []))
+    assert result.recommended_package == "Multi-Location Automation"
+    assert result.package_price_usd == 1000
+    assert result.estimated_monthly_value_usd == 650
+    assert "Multi-Location Automation" in result.recommended_solution
+
+
+def test_analyze_rules_confidence_is_weakest_cited() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    signals = [
+        _signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED),
+        _signal("manual_booking_language", SignalCategory.OPERATIONAL, Confidence.INFERRED, "dm to book"),
+    ]
+    result = analyze_rules(_ctx(business, _score(60), signals))
+    assert result.confidence == Confidence.INFERRED
+
+
+def test_analyze_rules_confidence_unknown_without_signals() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    result = analyze_rules(_ctx(business, _score(30), []))
+    assert result.confidence == Confidence.UNKNOWN
+    assert result.reasoning
+
+
+def test_analyze_rules_multi_location_opportunity() -> None:
+    business = Business(id=1, name="Chain", category="spa", country="US")
+    locations = [
+        Location(name="A", city="Dallas", country="US"),
+        Location(name="B", city="Austin", country="US"),
+    ]
+    result = analyze_rules(_ctx(business, _score(70), [], locations))
+    assert any("multi-location" in o for o in result.opportunities)
+
+
+# --- analyze_business (integration) ---------------------------------------
+
+
+def test_analyze_business_persists_rule_analysis(db, tmp_path) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(name="Glow", website="https://glow.example", category="med spa", country="US")
+    )
+    repo.add_signal(
+        _signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED)
+    )
+    settings = Settings(cache_dir=str(tmp_path / "cache"))
+    opportunity = analyze_business(repo, business.id, settings)
+    assert opportunity.analysis_type == AnalysisType.RULE
+    assert opportunity.recommended_package
+
+    stored = repo.opportunity_for(business.id, AnalysisType.RULE)
+    assert stored is not None
+    assert stored.recommended_package == opportunity.recommended_package
+
+
+def test_analyze_business_scores_when_missing(db, tmp_path) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Glow", category="med spa", country="US"))
+    settings = Settings(cache_dir=str(tmp_path / "cache"))
+    analyze_business(repo, business.id, settings)
+    assert repo.latest_score(business.id) is not None
+
+
+def test_analyze_business_unknown_raises(db, tmp_path) -> None:
+    repo = Repository(db)
+    settings = Settings(cache_dir=str(tmp_path / "cache"))
+    with pytest.raises(LookupError):
+        analyze_business(repo, 4242, settings)
+
+
+# --- AI analyzer ----------------------------------------------------------
+
+
+class _StubResponse:
+    def __init__(self, status: int, payload: dict) -> None:
+        self.status_code = status
+        self._payload = payload
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _StubSession:
+    def __init__(self, response: _StubResponse) -> None:
+        self.response = response
+        self.calls: list[dict] = []
+
+    def post(self, url: str, **kwargs: object) -> _StubResponse:
+        self.calls.append(kwargs)  # type: ignore[arg-type]
+        return self.response
+
+
+def _ai_settings(**overrides: object) -> Settings:
+    base = dict(ai_enabled=True, ai_api_key="test-key", cache_dir="data/cache")
+    base.update(overrides)
+    return Settings(**base)  # type: ignore[arg-type]
+
+
+def _ai_payload(pains: list[str], opportunities: list[str]) -> dict:
+    return {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "pain_points": pains,
+                            "opportunities": opportunities,
+                            "recommended_solution": "call_to_book automation",
+                        }
+                    )
+                }
+            }
+        ]
+    }
+
+
+def _ai_context() -> AnalysisContext:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    return _ctx(
+        business,
+        _score(60),
+        [_signal("call_to_book", SignalCategory.OPERATIONAL, Confidence.VERIFIED, "call us to book")],
+    )
+
+
+def test_ai_requires_enabled_flag() -> None:
+    analyzer = AIAnalyzer(Settings(ai_enabled=False, ai_api_key="k"))
+    with pytest.raises(ValueError, match="not enabled"):
+        analyzer.analyze(_ai_context())
+
+
+def test_ai_requires_api_key() -> None:
+    analyzer = AIAnalyzer(Settings(ai_enabled=True, ai_api_key=""))
+    with pytest.raises(ValueError, match="api key"):
+        analyzer.analyze(_ai_context())
+
+
+def test_ai_grounding_splits_claims() -> None:
+    payload = _ai_payload(
+        pains=["Phone booking friction observed (call_to_book)"],
+        opportunities=["They already run enterprise AI CRM"],
+    )
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert result.analysis_type == AnalysisType.AI
+    assert len(result.pain_points) == 1
+    assert len(result.ungrounded_claims) == 1
+    assert result.confidence == Confidence.INFERRED
+
+
+def test_ai_never_reports_verified_confidence() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert result.confidence != Confidence.VERIFIED
+
+
+def test_ai_all_ungrounded_is_unknown_confidence() -> None:
+    payload = _ai_payload(pains=["Total fabrication"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert result.pain_points == ()
+    assert len(result.ungrounded_claims) == 1
+    assert result.confidence == Confidence.UNKNOWN
+
+
+def test_ai_invalid_json_raises() -> None:
+    payload = {"choices": [{"message": {"content": "not json"}}]}
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="JSON"):
+        analyzer.analyze(_ai_context())
+
+
+def test_ai_http_error_raises() -> None:
+    session = _StubSession(_StubResponse(500, {}))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="status"):
+        analyzer.analyze(_ai_context())
+
+
+def test_analyze_business_ai_requires_flag(db, tmp_path) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Glow", category="med spa", country="US"))
+    settings = Settings(cache_dir=str(tmp_path / "cache"), ai_enabled=False)
+    with pytest.raises(ValueError, match="not enabled"):
+        analyze_business(repo, business.id, settings, use_ai=True)
+
+
+def test_opportunities_config_loads() -> None:
+    config = load_opportunities()
+    assert config["rules"]
+    assert all({"fact", "when", "opportunity"} <= set(r) for r in config["rules"])
