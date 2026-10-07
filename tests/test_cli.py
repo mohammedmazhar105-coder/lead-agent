@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.cli.main import main
+from app.config.settings import Settings
+from app.database.db import Database
+from app.database.repository import Repository
+from app.models import Business, Classification, Confidence, Signal, SignalCategory
+
+
+@pytest.fixture
+def settings(tmp_path) -> Settings:
+    return Settings(
+        db_path=str(tmp_path / "cli.db"),
+        cache_dir=str(tmp_path / "cache"),
+        export_dir=str(tmp_path / "exports"),
+        request_delay_seconds=0.0,
+        fixture_file=str(tmp_path / "fixture.json"),
+    )
+
+
+def _write_fixture(path, businesses: list[dict]) -> None:
+    path.write_text(json.dumps({"businesses": businesses}), encoding="utf-8")
+
+
+def _open_repo(settings: Settings) -> Repository:
+    database = Database(settings.db_path)
+    database.initialize()
+    return Repository(database)
+
+
+def test_cli_discover_with_fixture(settings, tmp_path, capsys) -> None:
+    _write_fixture(
+        tmp_path / "fixture.json",
+        [
+            {"name": "Glow Spa", "city": "Austin", "country": "US", "category": "spa"},
+            {"name": "Luxe Spa", "city": "Dallas", "country": "US", "category": "spa"},
+            {"name": "UK Spa", "city": "Leeds", "country": "UK", "category": "spa"},
+        ],
+    )
+    code = main(
+        ["discover", "--country", "US", "--category", "spa", "--provider", "fixture"],
+        settings=settings,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "discovered=2" in out
+    assert "new=2" in out
+
+    repo = _open_repo(settings)
+    assert len(repo.list_businesses()) == 2
+
+
+def test_cli_discover_deduplicates_on_rerun(settings, tmp_path) -> None:
+    _write_fixture(
+        tmp_path / "fixture.json",
+        [{"name": "Glow Spa", "city": "Austin", "country": "US", "category": "spa"}],
+    )
+    args = ["discover", "--country", "US", "--category", "spa", "--provider", "fixture"]
+    assert main(args, settings=settings) == 0
+    assert main(args, settings=settings) == 0
+    repo = _open_repo(settings)
+    assert len(repo.list_businesses()) == 1
+
+
+def test_cli_discover_unknown_provider(settings, capsys) -> None:
+    code = main(["discover", "--country", "US", "--provider", "bogus"], settings=settings)
+    assert code == 1
+    assert "unknown discovery provider" in capsys.readouterr().err
+
+
+def test_cli_score_and_show(settings, tmp_path, capsys) -> None:
+    _write_fixture(
+        tmp_path / "fixture.json",
+        [{"name": "Glow Spa", "city": "Austin", "country": "US", "category": "spa"}],
+    )
+    assert main(["discover", "--country", "US", "--category", "spa", "--provider", "fixture"], settings=settings) == 0
+    repo = _open_repo(settings)
+    business = repo.list_businesses()[0]
+
+    assert main(["score", "--business-id", str(business.id)], settings=settings) == 0
+    out = capsys.readouterr().out
+    assert "total=" in out
+    assert "classification=" in out
+
+    assert main(["show", "--business-id", str(business.id)], settings=settings) == 0
+    out = capsys.readouterr().out
+    assert "Glow Spa" in out
+    assert "score" in out.lower()
+
+
+def test_cli_show_unknown_business(settings, capsys) -> None:
+    code = main(["show", "--business-id", "999"], settings=settings)
+    assert code == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_cli_research_skips_without_website(settings, tmp_path, capsys) -> None:
+    _write_fixture(
+        tmp_path / "fixture.json",
+        [{"name": "NoSite", "city": "Austin", "country": "US", "category": "spa"}],
+    )
+    assert main(["discover", "--country", "US", "--category", "spa", "--provider", "fixture"], settings=settings) == 0
+    repo = _open_repo(settings)
+    business = repo.list_businesses()[0]
+    assert main(["research", "--business-id", str(business.id)], settings=settings) == 0
+    out = capsys.readouterr().out
+    assert "no website" in out
+
+
+def test_cli_research_unknown_business(settings, capsys) -> None:
+    code = main(["research", "--business-id", "12345"], settings=settings)
+    assert code == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_cli_export_writes_files(settings, tmp_path, capsys) -> None:
+    repo = _open_repo(settings)
+    business, _ = repo.upsert_business(
+        Business(name="Glow", city="Austin", country="US", category="med spa")
+    )
+    repo.add_signal(
+        Signal(
+            business_id=business.id,
+            category=SignalCategory.OPERATIONAL,
+            key="call_to_book",
+            value="call",
+            evidence="call us to book",
+            confidence=Confidence.VERIFIED,
+            source_url="https://glow.example/",
+        )
+    )
+    assert main(["score", "--business-id", str(business.id)], settings=settings) == 0
+    capsys.readouterr()
+
+    assert main(["export", "--format", "both"], settings=settings) == 0
+    out = capsys.readouterr().out
+    assert ".csv" in out
+    assert ".json" in out
+    export_dir = tmp_path / "exports"
+    files = list(export_dir.iterdir())
+    assert any(f.suffix == ".csv" for f in files)
+    assert any(f.suffix == ".json" for f in files)
+
+    csv_file = next(f for f in files if f.suffix == ".csv")
+    content = csv_file.read_text(encoding="utf-8")
+    assert "Glow" in content
+
+
+def test_cli_export_no_leads(settings, capsys) -> None:
+    code = main(["export", "--format", "csv"], settings=settings)
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "0" in out
+
+
+def test_cli_packages(settings, capsys) -> None:
+    assert main(["packages"], settings=settings) == 0
+    out = capsys.readouterr().out
+    assert "Basic Business Automation" in out
+    assert "500" in out
+    assert "Enterprise Automation" in out
+    assert "1200" in out
+
+
+def test_cli_requires_action(settings, capsys) -> None:
+    code = main([], settings=settings)
+    assert code == 2
