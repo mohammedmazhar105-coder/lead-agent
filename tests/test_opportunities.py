@@ -498,6 +498,20 @@ def test_ai_truncated_retry_honors_exhausted_budget() -> None:
     assert len(session.calls) == 1
 
 
+def test_ai_truncation_retry_uses_expanded_timeout() -> None:
+    session = _StubSessionSeq(
+        [
+            _truncated_response(),
+            _StubResponse(200, _ai_payload(pains=["call_to_book friction"], opportunities=[])),
+        ]
+    )
+    settings = _ai_settings(ai_timeout=60)
+    analyzer = AIAnalyzer(settings, session=session)
+    analyzer.analyze(_ai_context())
+    assert session.calls[1]["timeout"] >= 1800
+    assert session.calls[0]["timeout"] == 60
+
+
 def test_analyze_business_forwards_budget(db, tmp_path, monkeypatch) -> None:
     import app.opportunities.analyze as analyze_mod
     from app.opportunities.ai import AiCallBudget
