@@ -36,6 +36,11 @@ _FENCE_RE = re.compile(r"\A```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```\s*\Z", re.DOTALL)
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 
+# Reasoning models (e.g. Ollama qwen3) spend output tokens on a reasoning
+# trace before the final answer; the default cap can be exhausted before any
+# content is produced. This floor guarantees the retry has room for both.
+_MIN_RETRY_MAX_TOKENS = 4096
+
 
 class AiCallBudget:
     """Hard cap on AI HTTP calls within a single CLI invocation."""
@@ -124,25 +129,38 @@ class AIAnalyzer:
             content = self._cache_read(cache_path)
         fetched = content is None
         if fetched:
-            if budget is not None:
-                budget.consume()
-            try:
-                response = self.session.post(
-                    f"{settings.ai_base_url.rstrip('/')}/chat/completions",
-                    json=payload,
-                    headers=headers,
-                    timeout=settings.ai_timeout,
-                )
-            except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
-                raise ValueError(f"AI request failed: {exc}") from exc
-            if response.status_code != 200:
-                raise ValueError(f"AI request failed with status {response.status_code}")
+            max_tokens = settings.ai_max_tokens
+            attempts = 0
+            while True:
+                if budget is not None:
+                    budget.consume()
+                try:
+                    response = self.session.post(
+                        f"{settings.ai_base_url.rstrip('/')}/chat/completions",
+                        json={**payload, "max_tokens": max_tokens},
+                        headers=headers,
+                        timeout=settings.ai_timeout,
+                    )
+                except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
+                    raise ValueError(f"AI request failed: {exc}") from exc
+                if response.status_code != 200:
+                    raise ValueError(f"AI request failed with status {response.status_code}")
 
-            try:
-                data = response.json()
-                content = data["choices"][0]["message"]["content"]
-            except (ValueError, KeyError, IndexError, TypeError) as exc:
-                raise ValueError(f"AI response was not valid JSON: {exc}") from exc
+                try:
+                    data = response.json()
+                    content = data["choices"][0]["message"]["content"]
+                    finish_reason = data["choices"][0].get("finish_reason")
+                except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    raise ValueError(f"AI response was not valid JSON: {exc}") from exc
+                attempts += 1
+                if content and finish_reason != "length":
+                    break
+                # Reasoning models can spend the whole token budget on their
+                # reasoning trace, leaving no output content. Retry once with
+                # an expanded budget so the final answer fits.
+                if attempts >= 2:
+                    break
+                max_tokens = max(settings.ai_max_tokens * 2, _MIN_RETRY_MAX_TOKENS)
         parsed = _parse_ai_json(content)
         if fetched and cache_path is not None:
             self._cache_write(cache_path, content or "")
