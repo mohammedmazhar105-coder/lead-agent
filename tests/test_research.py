@@ -12,7 +12,8 @@ def test_html_to_text_strips_tags_and_scripts() -> None:
     text = html_to_text(html)
     assert "Glow Med Spa" in text
     assert "facials" in text
-    assert "&amp;" in text
+    assert "&" in text
+    assert "&amp;" not in text
     assert "var x" not in text
     assert "<h1>" not in text
 
@@ -133,7 +134,11 @@ def test_fetch_site_uses_cache_on_second_run(tmp_path) -> None:
 
     routes = _site_routes()
     first_session = StubSession(routes)
-    settings = Settings(cache_dir=str(tmp_path / "cache"), request_delay_seconds=0.0)
+    settings = Settings(
+        cache_dir=str(tmp_path / "cache"),
+        request_delay_seconds=0.0,
+        respect_robots=False,
+    )
     WebsiteFetcher(settings, session=first_session).fetch_site("https://site.example/")
 
     class ExplodingSession:

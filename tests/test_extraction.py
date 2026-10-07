@@ -123,9 +123,9 @@ def test_research_service_extracts_and_persists(db, tmp_path) -> None:
     assert result.signals_added >= 2
     stored = repo.signals_for(business.id)
     keys = {s.key for s in stored}
-    assert {"online_booking", "hiring", "multiple_locations"} <= keys | {
-        "appointment_based"
-    } and "online_booking" in keys
+    assert "online_booking" in keys
+    assert "hiring" in keys
+    assert "appointment_based" in keys
 
     again = research_business(
         repo, business.id, settings, fetcher=StubFetcher()  # type: ignore[arg-type]
