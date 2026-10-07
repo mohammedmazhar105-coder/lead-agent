@@ -25,6 +25,13 @@ def test_settings_defaults() -> None:
     assert settings.request_delay_seconds >= 0
 
 
+def test_settings_default_user_agent_identifies_project_without_placeholder() -> None:
+    settings = Settings.from_env(env={})
+    ua = settings.user_agent.lower()
+    assert "lead-agent" in ua
+    assert "you@example.com" not in ua
+
+
 def test_settings_env_overrides() -> None:
     settings = Settings.from_env(
         env={
