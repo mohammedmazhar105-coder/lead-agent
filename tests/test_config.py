@@ -109,6 +109,29 @@ def test_default_categories_config() -> None:
     assert config["supported_countries"] == ["US", "UK"]
 
 
+def test_default_categories_include_aliases() -> None:
+    config = load_categories()
+    aliases = config.get("category_aliases", {})
+    assert aliases.get("medspa") == "med spa"
+    assert aliases.get("barber shop") == "barbershop"
+
+
+def test_normalize_category_maps_aliases() -> None:
+    from app.config.defaults import normalize_category
+
+    assert normalize_category("MedSpa") == "med spa"
+    assert normalize_category("medical spa") == "med spa"
+    assert normalize_category("Barber Shop") == "barbershop"
+
+
+def test_normalize_category_canonical_and_passthrough() -> None:
+    from app.config.defaults import normalize_category
+
+    assert normalize_category("  Beauty Salon ") == "beauty salon"
+    assert normalize_category("coffee shop") == "coffee shop"
+    assert normalize_category("") == ""
+
+
 def test_config_file_override(tmp_path: Path) -> None:
     override = tmp_path / "packages.json"
     override.write_text(

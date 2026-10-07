@@ -187,3 +187,117 @@ def test_research_service_reports_fetch_failures(db, tmp_path) -> None:
     )
     assert result.pages_fetched == 0
     assert result.fetch_failures == 1
+
+
+def test_weak_boilerplate_rules_are_inferred() -> None:
+    rules = {str(r["key"]): r for r in load_signal_rules()}
+    for key in ("contact_form", "lead_capture", "faq_burden", "hours_detail"):
+        assert rules[key]["confidence"] == "INFERRED", key
+    assert rules["online_booking"]["confidence"] == "VERIFIED"
+    assert rules["hiring"]["confidence"] == "VERIFIED"
+
+
+def test_rules_reject_bare_boilerplate_phrases() -> None:
+    rules = load_signal_rules()
+
+    keys = {s.key for s in extract_signals(rules, "Sign up today for updates.", source_url="u")}
+    assert "lead_capture" not in keys
+
+    keys = {s.key for s in extract_signals(rules, "We open on Monday.", source_url="u")}
+    assert "hours_detail" not in keys
+
+    keys = {
+        s.key for s in extract_signals(rules, "Find us at 123 Main Street.", source_url="u")
+    }
+    assert "multiple_locations" not in keys
+
+
+def test_rules_match_contextual_phrases() -> None:
+    rules = load_signal_rules()
+
+    keys = {
+        s.key
+        for s in extract_signals(rules, "Sign up for our newsletter to hear offers.", source_url="u")
+    }
+    assert "lead_capture" in keys
+
+    keys = {s.key for s in extract_signals(rules, "See our opening hours below.", source_url="u")}
+    assert "hours_detail" in keys
+
+    keys = {
+        s.key for s in extract_signals(rules, "Our locations page lists every studio.", source_url="u")
+    }
+    assert "multiple_locations" in keys
+
+
+def test_negation_guard_skips_negated_match() -> None:
+    rules = load_signal_rules()
+    keys = {
+        s.key for s in extract_signals(rules, "We do not offer online booking here.", source_url="u")
+    }
+    assert "online_booking" not in keys
+
+
+def test_negation_guard_uses_later_positive_match() -> None:
+    rules = load_signal_rules()
+    signals = extract_signals(
+        rules, "No online booking is offered. Book online today.", source_url="u"
+    )
+    online = [s for s in signals if s.key == "online_booking"]
+    assert len(online) == 1
+    assert online[0].value == "Book online"
+
+
+def test_negation_guard_ignores_negation_outside_window() -> None:
+    rules = load_signal_rules()
+    text = "We never did. " + "z " * 40 + "Book online with our system."
+    keys = {s.key for s in extract_signals(rules, text, source_url="u")}
+    assert "online_booking" in keys
+
+
+def test_metadata_signals_normalizes_category_alias() -> None:
+    from app.config.defaults import load_categories
+
+    business = Business(name="MedSpa One", city="Austin", country="US", category="MedSpa")
+    signals = metadata_signals(business, [], categories_config=load_categories())
+    keys = {s.key for s in signals}
+    assert "appointment_based" in keys
+
+
+def test_research_service_normalizes_category_alias(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.fetcher import FetchedPage
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="MedSpa One",
+            website="https://med.example/",
+            city="Austin",
+            country="US",
+            category="MedSpa",
+        )
+    )
+
+    class StubFetcher:
+        def fetch_site(self, url: str) -> list:
+            return [
+                FetchedPage(
+                    url=url,
+                    status=200,
+                    text="Welcome to our site.",
+                    html="<html></html>",
+                    fetched_at="2026-10-07T00:00:00+00:00",
+                )
+            ]
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=StubFetcher(),  # type: ignore[arg-type]
+    )
+    assert result.pages_fetched == 1
+    keys = {s.key for s in repo.signals_for(business.id)}
+    assert "appointment_based" in keys

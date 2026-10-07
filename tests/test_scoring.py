@@ -46,6 +46,14 @@ def test_build_facts_related_category() -> None:
     assert "target_category_exact" not in facts
 
 
+def test_build_facts_normalizes_category_alias() -> None:
+    business = Business(name="Glow", category="MedSpa", country="US")
+    facts = build_facts(business, [], [], categories_config=_categories())
+    assert facts["target_category_exact"].value
+    assert facts["target_category_exact"].confidence == Confidence.VERIFIED
+    assert "target_category_related" not in facts
+
+
 def test_build_facts_unsupported_country_and_unknown_category() -> None:
     business = Business(name="Kaffee", category="coffee shop", country="DE")
     facts = build_facts(business, [], [], categories_config=_categories())

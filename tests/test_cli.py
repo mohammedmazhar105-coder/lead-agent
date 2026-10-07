@@ -72,6 +72,25 @@ def test_cli_discover_unknown_provider(settings, capsys) -> None:
     assert "unknown discovery provider" in capsys.readouterr().err
 
 
+def test_cli_discover_unsupported_country_exits_2(settings, capsys) -> None:
+    code = main(["discover", "--country", "DE", "--provider", "fixture"], settings=settings)
+    assert code == 2
+    assert "unsupported country" in capsys.readouterr().err
+
+
+def test_cli_discover_normalizes_category_alias(settings, tmp_path, capsys) -> None:
+    _write_fixture(
+        tmp_path / "fixture.json",
+        [{"name": "Glow", "city": "Austin", "country": "US", "category": "med spa"}],
+    )
+    code = main(
+        ["discover", "--country", "us", "--category", "MedSpa", "--provider", "fixture"],
+        settings=settings,
+    )
+    assert code == 0
+    assert "discovered=1" in capsys.readouterr().out
+
+
 def test_cli_score_and_show(settings, tmp_path, capsys) -> None:
     _write_fixture(
         tmp_path / "fixture.json",

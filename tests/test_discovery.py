@@ -53,6 +53,23 @@ def test_fixture_provider_filters_and_limits(tmp_path: Path) -> None:
     assert [b.name for b in result] == ["A Med Spa", "D Med Spa"]
 
 
+def test_fixture_provider_matches_category_bidirectionally(tmp_path: Path) -> None:
+    fixture = tmp_path / "businesses.json"
+    fixture.write_text(
+        json.dumps(
+            {
+                "businesses": [
+                    {"name": "Solo Spa", "city": "Austin", "country": "US", "category": "spa"}
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider = get_provider("fixture", Settings(fixture_file=str(fixture)))
+    result = provider.discover(DiscoveryRequest(country="US", category="day spa", limit=10))
+    assert [b.name for b in result] == ["Solo Spa"]
+
+
 def test_fixture_provider_respects_limit(tmp_path: Path) -> None:
     fixture = tmp_path / "businesses.json"
     fixture.write_text(
