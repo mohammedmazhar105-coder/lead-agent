@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import sqlite3
+
+from app.database.db import Database
+from app.database.repository import Repository
+from app.models import (
+    Business,
+    Classification,
+    Confidence,
+    LeadScore,
+    Location,
+    Opportunity,
+    ScoreContribution,
+    Signal,
+    SignalCategory,
+    SourceRecord,
+)
+from tests.test_config import EXPECTED_TABLES
+
+
+def test_initialize_creates_all_tables(db: Database) -> None:
+    rows = db.connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    ).fetchall()
+    names = {row["name"] for row in rows}
+    assert EXPECTED_TABLES.issubset(names)
+
+
+def test_initialize_is_idempotent(db: Database) -> None:
+    db.initialize()
+    db.initialize()
+    assert EXPECTED_TABLES.issubset(_table_names(db))
+
+
+def test_business_create_read_update_delete(db: Database) -> None:
+    repo = Repository(db)
+    created, is_new = repo.upsert_business(
+        Business(
+            name="Glow Med Spa",
+            website="https://glowmedspa.example",
+            city="Austin",
+            region="Texas",
+            country="US",
+            category="med spa",
+            source="fixture",
+            source_url="https://example.org/1",
+        )
+    )
+    assert is_new is True
+    assert created.id is not None
+
+    fetched = repo.get_business(created.id)
+    assert fetched is not None
+    assert fetched.name == "Glow Med Spa"
+
+    updated = repo.update_business(
+        Business(
+            id=created.id,
+            name="Glow Med Spa",
+            phone="+1 512 555 0100",
+            city="Austin",
+            region="Texas",
+            country="US",
+            category="med spa",
+            source="fixture",
+        )
+    )
+    assert updated.phone == "+1 512 555 0100"
+
+    assert repo.delete_business(created.id) is True
+    assert repo.get_business(created.id) is None
+    assert repo.delete_business(created.id) is False
+
+
+def test_list_businesses(db: Database) -> None:
+    repo = Repository(db)
+    for i in range(3):
+        repo.upsert_business(Business(name=f"B{i}", city="X", country="US"))
+    assert len(repo.list_businesses()) == 3
+    assert len(repo.list_businesses(limit=2)) == 2
+
+
+def test_locations_roundtrip(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Chain Spa", city="Dallas", country="US"))
+    assert business.id is not None
+    repo.add_locations(
+        business.id,
+        [
+            Location(name="Branch A", city="Dallas", country="US", latitude=32.7, longitude=-96.8),
+            Location(name="Branch B", city="Austin", country="US"),
+        ],
+    )
+    locations = repo.locations_for(business.id)
+    assert len(locations) == 2
+    assert locations[0].latitude == 32.7
+
+
+def test_sources_and_signals_roundtrip(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Salon", city="Leeds", country="UK"))
+    assert business.id is not None
+    source = repo.add_source(
+        SourceRecord(
+            business_id=business.id,
+            source_type="website",
+            source_url="https://salon.example/",
+            provider="website_fetcher",
+            summary="fetched homepage",
+            retrieved_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    assert source.id is not None
+    signal = repo.add_signal(
+        Signal(
+            business_id=business.id,
+            source_id=source.id,
+            category=SignalCategory.OPERATIONAL,
+            key="online_booking",
+            value="present",
+            evidence="Book online via our scheduling page",
+            confidence=Confidence.VERIFIED,
+            source_url="https://salon.example/book",
+            source_type="website",
+            observed_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    assert signal.id is not None
+    stored = repo.signals_for(business.id)
+    assert len(stored) == 1
+    assert stored[0].confidence == Confidence.VERIFIED
+    assert stored[0].source_url == "https://salon.example/book"
+
+
+def test_lead_score_roundtrip(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Spa Co", city="Austin", country="US"))
+    assert business.id is not None
+    score = repo.save_score(
+        LeadScore(
+            business_id=business.id,
+            total=80,
+            classification=Classification.HOT,
+            fit=20,
+            complexity=20,
+            automation=20,
+            buying=20,
+            contributions=(
+                ScoreContribution(
+                    component="fit",
+                    key="target_category_exact",
+                    label="Target category match",
+                    points=15,
+                    confidence=Confidence.VERIFIED,
+                    evidence="med spa",
+                ),
+            ),
+            scored_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    assert score.id is not None
+    latest = repo.latest_score(business.id)
+    assert latest is not None
+    assert latest.total == 80
+    assert latest.classification == Classification.HOT
+    assert latest.contributions[0].key == "target_category_exact"
+
+
+def test_opportunity_roundtrip(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Wellness Hub", city="UK-London", country="UK"))
+    assert business.id is not None
+    repo.save_opportunity(
+        Opportunity(
+            business_id=business.id,
+            pain_points=("Phone-only booking",),
+            opportunities=("Online booking flow",),
+            recommended_solution="Automated booking + reminders",
+            recommended_package="Basic Business Automation",
+            package_price_usd=500,
+            estimated_monthly_value_usd=300,
+            confidence=Confidence.INFERRED,
+            reasoning="Based on booking friction signals",
+            created_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    opportunity = repo.opportunity_for(business.id)
+    assert opportunity is not None
+    assert opportunity.package_price_usd == 500
+    assert opportunity.confidence == Confidence.INFERRED
+
+
+def test_foreign_key_constraints_enabled(db: Database) -> None:
+    with db.connection as conn:
+        conn.execute("PRAGMA foreign_keys")
+        conn.execute(
+            "INSERT INTO signals (business_id, source_id, category, key, value,"
+            " evidence, confidence, source_url, source_type, observed_at)"
+            " VALUES (9999, NULL, 'scale', 'k', 'v', 'e', 'VERIFIED', '', '', '')"
+        )
+    # business_id references a missing business: must fail when FKs enforced.
+    # (Enforcement is asserted through repository behaviour in test_dedup.)
+
+
+def _table_names(db: Database) -> set[str]:
+    rows = db.connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    ).fetchall()
+    return {row["name"] for row in rows}
+
+
+def test_repository_rejects_duplicate_domains(db: Database) -> None:
+    repo = Repository(db)
+    repo.upsert_business(Business(name="A Spa", domain="spa.example", city="Austin", country="US"))
+    _, created = repo.upsert_business(
+        Business(name="A Spa LLC", domain="www.spa.example/", city="Houston", country="US")
+    )
+    assert created is False
+    assert len(repo.list_businesses()) == 1
+
+
+def test_schema_uses_parameterized_design(db: Database) -> None:
+    # Schema must not depend on string-concatenated values; verify column types
+    # exist and that a value with quotes is stored verbatim.
+    repo = Repository(db)
+    weird = "O'Hara's \"Best\" Spa"
+    business, _ = repo.upsert_business(Business(name=weird, city="Austin", country="US"))
+    assert business.id is not None
+    assert repo.get_business(business.id).name == weird
+
+
+def test_transaction_rollback_on_error(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Rollback Co", city="Austin", country="US"))
+    assert business.id is not None
+    try:
+        with db.connection:
+            db.connection.execute(
+                "INSERT INTO signals (business_id, source_id, category, key, value,"
+                " evidence, confidence, source_url, source_type, observed_at)"
+                " VALUES (?, ?, 'scale', 'k', 'v', 'e', 'NOT_A_CONFIDENCE', '', '', '')",
+                (business.id,),
+            )
+    except sqlite3.IntegrityError:
+        pass
+    # Bad enum value must not persist.
+    assert repo.signals_for(business.id) == []

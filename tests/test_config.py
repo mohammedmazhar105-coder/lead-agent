@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.config.defaults import load_categories, load_packages, load_scoring
+from app.config.settings import Settings, load_dotenv
+
+EXPECTED_TABLES = {
+    "businesses",
+    "locations",
+    "sources",
+    "signals",
+    "lead_scores",
+    "opportunities",
+}
+
+
+def test_settings_defaults() -> None:
+    settings = Settings.from_env(env={})
+    assert settings.db_path == "data/lead_agent.db"
+    assert settings.discovery_provider == "overpass"
+    assert settings.ai_enabled is False
+    assert settings.respect_robots is True
+    assert settings.max_pages_per_site == 5
+    assert settings.request_delay_seconds >= 0
+
+
+def test_settings_env_overrides() -> None:
+    settings = Settings.from_env(
+        env={
+            "LEAD_AGENT_DB_PATH": "custom/my.db",
+            "LEAD_AGENT_AI_ENABLED": "true",
+            "LEAD_AGENT_MAX_PAGES_PER_SITE": "3",
+            "LEAD_AGENT_REQUEST_DELAY_SECONDS": "2.5",
+        }
+    )
+    assert settings.db_path == "custom/my.db"
+    assert settings.ai_enabled is True
+    assert settings.max_pages_per_site == 3
+    assert settings.request_delay_seconds == 2.5
+
+
+def test_load_dotenv_does_not_override_existing(tmp_path: Path) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("LEAD_AGENT_DB_PATH=from_file.db\n", encoding="utf-8")
+    environ = {"LEAD_AGENT_DB_PATH": "from_process.db"}
+    load_dotenv(dotenv, environ)
+    assert environ["LEAD_AGENT_DB_PATH"] == "from_process.db"
+    load_dotenv(tmp_path / "missing.env", environ)
+    assert environ["LEAD_AGENT_DB_PATH"] == "from_process.db"
+
+
+def test_load_dotenv_sets_missing(tmp_path: Path) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "LEAD_AGENT_AI_ENABLED=true\n# comment\nLEAD_AGENT_USER_AGENT='UA 1.0'\n",
+        encoding="utf-8",
+    )
+    environ: dict[str, str] = {}
+    load_dotenv(dotenv, environ)
+    assert environ["LEAD_AGENT_AI_ENABLED"] == "true"
+    assert environ["LEAD_AGENT_USER_AGENT"] == "UA 1.0"
+    assert "#" not in environ.get("LEAD_AGENT_USER_AGENT", "")
+
+
+def test_default_packages_config() -> None:
+    config = load_packages()
+    packages = {p["id"]: p for p in config["packages"]}
+    assert packages["basic"]["price_usd"] == 500
+    assert packages["multi_location"]["price_usd"] == 1000
+    assert packages["enterprise"]["price_usd"] == 1200
+    assert "value_estimates" in config
+
+
+def test_default_scoring_bands() -> None:
+    config = load_scoring()
+    bands = {b["classification"]: (b["min"], b["max"]) for b in config["bands"]}
+    assert bands["HOT"] == (80, 100)
+    assert bands["WARM"] == (65, 79)
+    assert bands["POSSIBLE"] == (50, 64)
+    assert bands["LOW PRIORITY"] == (0, 49)
+    assert config["component_max"] == 25
+    assert config["confidence_multipliers"]["INFERRED"] == 0.5
+
+
+def test_default_categories_config() -> None:
+    config = load_categories()
+    assert "exact" in config["target_categories"]
+    assert "med spa" in config["target_categories"]["exact"]
+    assert "osm_tags" in config
+    assert config["supported_countries"] == ["US", "UK"]
+
+
+def test_config_file_override(tmp_path: Path) -> None:
+    override = tmp_path / "packages.json"
+    override.write_text(
+        '{"packages": [{"id": "basic", "name": "Basic", "price_usd": 42,'
+        ' "priority": 1, "requirements": {}}], "value_estimates": {}}',
+        encoding="utf-8",
+    )
+    config = load_packages(override)
+    assert config["packages"][0]["price_usd"] == 42
+
+
+def test_expected_tables_listed() -> None:
+    assert EXPECTED_TABLES == {
+        "businesses",
+        "locations",
+        "sources",
+        "signals",
+        "lead_scores",
+        "opportunities",
+    }
