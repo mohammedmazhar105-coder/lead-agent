@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from app.database.repository import Repository
+from app.extraction.extractor import extract_signals, metadata_signals
+from app.config.defaults import load_signal_rules
+from app.models import Business, Confidence, Location, SignalCategory
+
+
+def test_extract_signals_finds_online_booking() -> None:
+    rules = load_signal_rules()
+    signals = extract_signals(
+        rules,
+        "Welcome to Glow. Book online using our scheduling system any time.",
+        source_url="https://glow.example/",
+    )
+    keys = {s.key for s in signals}
+    assert "online_booking" in keys
+    booking = next(s for s in signals if s.key == "online_booking")
+    assert booking.confidence == Confidence.VERIFIED
+    assert booking.source_url == "https://glow.example/"
+    assert "book online" in booking.evidence.lower()
+
+
+def test_extract_signals_no_match_returns_empty() -> None:
+    rules = load_signal_rules()
+    signals = extract_signals(rules, "Plain text with nothing relevant.", source_url="u")
+    assert signals == []
+
+
+def test_extract_signals_custom_rule() -> None:
+    rules = [
+        {
+            "key": "custom_signal",
+            "category": "buying",
+            "confidence": "INFERRED",
+            "pattern": r"special phrase",
+        }
+    ]
+    signals = extract_signals(rules, "this has SPECIAL PHRASE here", source_url="u")
+    assert len(signals) == 1
+    assert signals[0].key == "custom_signal"
+    assert signals[0].confidence == Confidence.INFERRED
+    assert signals[0].category == SignalCategory.BUYING
+    assert "special phrase" in signals[0].evidence.lower()
+
+
+def test_extract_signals_evidence_includes_context() -> None:
+    rules = load_signal_rules()
+    text = "x " * 100 + "now hiring stylists " + "y " * 100
+    signals = extract_signals(rules, text, source_url="u")
+    hiring = next(s for s in signals if s.key == "hiring")
+    assert "hiring" in hiring.evidence.lower()
+    assert len(hiring.evidence) < len(text)
+
+
+def test_metadata_signals_multi_location(db) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(name="Chain Spa", city="Dallas", country="US", category="spa")
+    )
+    repo.add_locations(
+        business.id,
+        [
+            Location(name="A", city="Dallas", country="US"),
+            Location(name="B", city="Austin", country="US"),
+        ],
+    )
+    signals = metadata_signals(business, repo.locations_for(business.id))
+    keys = {s.key for s in signals}
+    assert "multiple_locations" in keys
+    assert "appointment_based" in keys
+    multi = next(s for s in signals if s.key == "multiple_locations")
+    assert multi.confidence == Confidence.VERIFIED
+    assert "2" in multi.evidence
+
+
+def test_metadata_signals_single_location(db) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(name="Solo Salon", city="Leeds", country="UK", category="beauty salon")
+    )
+    repo.add_locations(business.id, [Location(name="Solo", city="Leeds", country="UK")])
+    signals = metadata_signals(business, repo.locations_for(business.id))
+    keys = {s.key for s in signals}
+    assert "multiple_locations" not in keys
+    assert "appointment_based" in keys
+
+
+def test_research_service_extracts_and_persists(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Glow Med Spa",
+            website="https://glow.example/",
+            city="Austin",
+            country="US",
+            category="med spa",
+        )
+    )
+
+    class StubFetcher:
+        def fetch_site(self, url: str) -> list:
+            from app.research.fetcher import FetchedPage
+
+            return [
+                FetchedPage(
+                    url=url,
+                    status=200,
+                    text="Book online with our booking system. Now hiring aestheticians.",
+                    html="<html></html>",
+                    fetched_at="2026-10-07T00:00:00+00:00",
+                )
+            ]
+
+    settings = Settings(cache_dir=str(tmp_path / "cache"))
+    result = research_business(
+        repo, business.id, settings, fetcher=StubFetcher()  # type: ignore[arg-type]
+    )
+    assert result.pages_fetched == 1
+    assert result.signals_added >= 2
+    stored = repo.signals_for(business.id)
+    keys = {s.key for s in stored}
+    assert {"online_booking", "hiring", "multiple_locations"} <= keys | {
+        "appointment_based"
+    } and "online_booking" in keys
+
+    again = research_business(
+        repo, business.id, settings, fetcher=StubFetcher()  # type: ignore[arg-type]
+    )
+    assert again.signals_added >= 1
+    assert len(repo.signals_for(business.id)) == len(stored)
+
+
+def test_research_service_skips_business_without_website(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="No Site", city="Austin", country="US"))
+    result = research_business(
+        repo, business.id, Settings(cache_dir=str(tmp_path / "c"))
+    )
+    assert result.pages_fetched == 0
+    assert result.signals_added == 0
+    assert result.skipped_reason == "no website"
+
+
+def test_research_service_unknown_business(db, tmp_path) -> None:
+    import pytest
+
+    from app.config.settings import Settings
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    with pytest.raises(LookupError):
+        research_business(repo, 4242, Settings(cache_dir=str(tmp_path / "c")))
