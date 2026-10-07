@@ -162,7 +162,7 @@ def build_overpass_query(
                     f'  {element_type}["{tag}"~"{pattern}"]'
                     f"(around:{radius_m},{latitude},{longitude});"
                 )
-    lines.append(")")
+    lines.append(");")
     lines.append(f"out center {limit};")
     return "\n".join(lines)
 
