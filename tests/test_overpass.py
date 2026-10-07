@@ -21,6 +21,12 @@ def test_build_overpass_query_uses_category_tags() -> None:
     assert "out center 25;" in query
 
 
+def test_build_overpass_query_terminates_union_blocks_after_closing_paren() -> None:
+    config = load_categories()
+    query = build_overpass_query("med spa", 30.26, -97.74, config, radius_m=5000, limit=5)
+    assert query.strip().endswith(");\nout center 5;")
+
+
 def test_build_overpass_query_falls_back_to_default_tags() -> None:
     config = load_categories()
     query = build_overpass_query(
