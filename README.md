@@ -108,7 +108,8 @@ confidence. Details:
 
 - `robots.txt` honored (`LEAD_AGENT_RESPECT_ROBOTS=true`)
 - Configurable delay between requests (`LEAD_AGENT_REQUEST_DELAY_SECONDS=1.0`)
-- Identifiable `LEAD_AGENT_USER_AGENT` with contact placeholder — set a real one
+- Identifying `LEAD_AGENT_USER_AGENT` (project + purpose; public OSM services
+  reject generic or placeholder contacts — set a real reachable address)
 - Response cache with TTL (`LEAD_AGENT_CACHE_TTL_SECONDS`), bounded pages/site
 - Bounded timeouts on every request
 

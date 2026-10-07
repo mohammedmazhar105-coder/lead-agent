@@ -79,7 +79,7 @@ class Settings:
 
     discovery_provider: str = "overpass"
     fixture_file: str = ""
-    user_agent: str = "LeadAgentResearch/0.1 (local research; contact: you@example.com)"
+    user_agent: str = "lead-agent/0.1 (OSM discovery for local businesses)"
     request_delay_seconds: float = 1.0
 
     http_timeout: int = 15
@@ -119,7 +119,7 @@ class Settings:
             user_agent=_get_str(
                 env,
                 "LEAD_AGENT_USER_AGENT",
-                "LeadAgentResearch/0.1 (local research; contact: you@example.com)",
+                "lead-agent/0.1 (OSM discovery for local businesses)",
             ),
             request_delay_seconds=_get_float(env, "LEAD_AGENT_REQUEST_DELAY_SECONDS", 1.0),
             http_timeout=_get_int(env, "LEAD_AGENT_HTTP_TIMEOUT", 15),
