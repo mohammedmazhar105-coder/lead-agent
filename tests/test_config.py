@@ -40,6 +40,24 @@ def test_settings_env_overrides() -> None:
     assert settings.request_delay_seconds == 2.5
 
 
+def test_settings_read_ai_endpoint_env() -> None:
+    settings = Settings.from_env(
+        env={
+            "LEAD_AGENT_AI_BASE_URL": "http://localhost:11434/v1",
+            "LEAD_AGENT_AI_TIMEOUT": "240",
+            "LEAD_AGENT_AI_MODEL": "qwen3:4b",
+        }
+    )
+    assert settings.ai_base_url == "http://localhost:11434/v1"
+    assert settings.ai_timeout == 240
+    assert settings.ai_model == "qwen3:4b"
+
+
+def test_settings_ai_timeout_defaults_to_generous_value() -> None:
+    settings = Settings.from_env(env={})
+    assert settings.ai_timeout >= 60
+
+
 def test_load_dotenv_does_not_override_existing(tmp_path: Path) -> None:
     dotenv = tmp_path / ".env"
     dotenv.write_text("LEAD_AGENT_DB_PATH=from_file.db\n", encoding="utf-8")

@@ -283,8 +283,10 @@ class _StubSession:
     def __init__(self, response: _StubResponse) -> None:
         self.response = response
         self.calls: list[dict] = []
+        self.urls: list[str] = []
 
     def post(self, url: str, **kwargs: object) -> _StubResponse:
+        self.urls.append(url)
         self.calls.append(kwargs)  # type: ignore[arg-type]
         return self.response
 
@@ -383,6 +385,24 @@ def test_ai_http_error_raises() -> None:
     analyzer = AIAnalyzer(_ai_settings(), session=session)
     with pytest.raises(ValueError, match="status"):
         analyzer.analyze(_ai_context())
+
+
+def test_ai_posts_to_configured_base_url_chat_completions() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    settings = _ai_settings(ai_base_url="http://localhost:11434/v1")
+    analyzer = AIAnalyzer(settings, session=session)
+    analyzer.analyze(_ai_context())
+    assert session.urls == ["http://localhost:11434/v1/chat/completions"]
+
+
+def test_ai_uses_dedicated_ai_timeout() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    settings = _ai_settings(http_timeout=15, ai_timeout=240)
+    analyzer = AIAnalyzer(settings, session=session)
+    analyzer.analyze(_ai_context())
+    assert session.calls[0]["timeout"] == 240
 
 
 def test_analyze_business_ai_requires_flag(db, tmp_path) -> None:
