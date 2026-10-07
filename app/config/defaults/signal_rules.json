@@ -23,21 +23,21 @@
   {
     "key": "contact_form",
     "category": "operational",
-    "confidence": "VERIFIED",
+    "confidence": "INFERRED",
     "pattern": "\\b(contact us|get in touch|send us a (message|enquiry|inquiry)|enquiry form|inquiry form|contact form)\\b",
     "label": "Enquiry form instead of instant booking"
   },
   {
     "key": "lead_capture",
     "category": "operational",
-    "confidence": "VERIFIED",
-    "pattern": "\\b(sign up|subscribe|newsletter|leave your (details|email|number)|request a (call|quote|consultation|callback)|book a (free )?consultation)\\b",
+    "confidence": "INFERRED",
+    "pattern": "\\b(sign up for (our )?(newsletter|mailing list|updates|emails|offers|events)|newsletter sign ?up|leave your (details|email|number|name)|request a (call|quote|consultation|callback|demo)|book a (free )?consultation)\\b",
     "label": "Lead capture without automated follow-up"
   },
   {
     "key": "faq_burden",
     "category": "operational",
-    "confidence": "VERIFIED",
+    "confidence": "INFERRED",
     "pattern": "\\b(frequently asked questions|\\bfaqs?\\b|common questions)\\b",
     "label": "FAQ and customer-service burden"
   },
@@ -59,7 +59,7 @@
     "key": "multiple_locations",
     "category": "scale",
     "confidence": "VERIFIED",
-    "pattern": "\\b(our locations|multiple locations|our (branches|studios|clinics)|locations (page|near you)|find us at)\\b",
+    "pattern": "\\b(our locations|multiple locations|our (branches|studios|clinics)|locations (page|near you))\\b",
     "label": "Multiple locations"
   },
   {
@@ -72,8 +72,8 @@
   {
     "key": "hours_detail",
     "category": "scale",
-    "confidence": "VERIFIED",
-    "pattern": "\\b(opening hours|opening times|hours:|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b",
+    "confidence": "INFERRED",
+    "pattern": "\\b(opening hours|opening times|our (opening )?hours|business hours|hours of operation|hours:)\\b",
     "label": "Detailed opening hours"
   },
   {

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.config.defaults import load_categories, load_scoring
+from app.config.defaults import load_categories, load_scoring, normalize_category
 from app.config.settings import Settings
 from app.database.repository import Repository, utc_now
 from app.models import (
@@ -56,7 +56,7 @@ def build_facts(
     scoring = scoring_config if scoring_config is not None else load_scoring()
     facts: dict[str, Fact] = {}
 
-    category = (business.category or "").strip().lower()
+    category = normalize_category(business.category or "", categories_config)
     targets = categories_config.get("target_categories", {})
     exact = {str(c).strip().lower() for c in targets.get("exact", [])}
     related = {str(c).strip().lower() for c in targets.get("related", [])}

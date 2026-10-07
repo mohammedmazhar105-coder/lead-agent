@@ -217,7 +217,9 @@ def test_rules_match_contextual_phrases() -> None:
 
     keys = {
         s.key
-        for s in extract_signals(rules, "Sign up for our newsletter to hear offers.", source_url="u")
+        for s in extract_signals(
+            rules, "Sign up for our newsletter to hear offers.", source_url="u"
+        )
     }
     assert "lead_capture" in keys
 
@@ -225,7 +227,8 @@ def test_rules_match_contextual_phrases() -> None:
     assert "hours_detail" in keys
 
     keys = {
-        s.key for s in extract_signals(rules, "Our locations page lists every studio.", source_url="u")
+        s.key
+        for s in extract_signals(rules, "Our locations page lists every studio.", source_url="u")
     }
     assert "multiple_locations" in keys
 
@@ -233,7 +236,8 @@ def test_rules_match_contextual_phrases() -> None:
 def test_negation_guard_skips_negated_match() -> None:
     rules = load_signal_rules()
     keys = {
-        s.key for s in extract_signals(rules, "We do not offer online booking here.", source_url="u")
+        s.key
+        for s in extract_signals(rules, "We do not offer online booking here.", source_url="u")
     }
     assert "online_booking" not in keys
 

@@ -52,6 +52,23 @@ def load_signal_rules(override: str | Path | None = None) -> list[dict[str, Any]
     return data
 
 
+def normalize_category(raw: str, categories_config: dict[str, Any] | None = None) -> str:
+    """Map a raw discovery category string to its canonical configured name.
+
+    Matching is case-insensitive and whitespace-normalized; unknown categories
+    are returned cleaned but otherwise unchanged.
+    """
+    text = " ".join(str(raw or "").split()).lower()
+    if not text:
+        return ""
+    config = categories_config if categories_config is not None else load_categories()
+    aliases = {
+        str(k).strip().lower(): str(v).strip().lower()
+        for k, v in config.get("category_aliases", {}).items()
+    }
+    return aliases.get(text, text)
+
+
 def load_opportunities(override: str | Path | None = None) -> dict[str, Any]:
     """Rules mapping observed facts to automation opportunities."""
     data = _load_json(_resolve(override, "opportunities.json"))
@@ -67,4 +84,5 @@ __all__ = [
     "load_packages",
     "load_scoring",
     "load_signal_rules",
+    "normalize_category",
 ]

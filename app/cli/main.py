@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.config.defaults import load_packages
+from app.config.defaults import load_categories, load_packages, normalize_category
 from app.config.settings import Settings
 from app.database.db import Database
 from app.database.repository import Repository
@@ -133,6 +133,18 @@ def _targets(args: argparse.Namespace, repository: Repository) -> list[int]:
 
 
 def _cmd_discover(args: argparse.Namespace, settings: Settings) -> int:
+    categories_config = load_categories(settings.categories_file or None)
+    country = (args.country or "").strip().upper()
+    supported = {
+        str(c).strip().upper() for c in categories_config.get("supported_countries", [])
+    }
+    if country not in supported:
+        print(
+            f"error: unsupported country {args.country!r} "
+            f"(supported: {', '.join(sorted(supported))})",
+            file=sys.stderr,
+        )
+        return 2
     provider_name = args.provider or settings.discovery_provider
     if args.fixture:
         settings = replace(settings, fixture_file=args.fixture)
@@ -143,7 +155,7 @@ def _cmd_discover(args: argparse.Namespace, settings: Settings) -> int:
         country=args.country,
         region=args.region,
         city=args.city,
-        category=args.category,
+        category=normalize_category(args.category, categories_config),
         limit=args.limit,
     )
     discovered = provider.discover(request)

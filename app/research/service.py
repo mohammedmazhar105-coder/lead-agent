@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.config.defaults import load_signal_rules
+from app.config.defaults import load_categories, load_signal_rules
 from app.config.settings import Settings
 from app.database.repository import Repository, utc_now
 from app.extraction.extractor import extract_signals, metadata_signals
@@ -93,7 +93,11 @@ def research_business(
             )
         )
     signals.extend(
-        metadata_signals(business, repository.locations_for(business_id))
+        metadata_signals(
+            business,
+            repository.locations_for(business_id),
+            categories_config=load_categories(settings.categories_file or None),
+        )
     )
 
     added = 0

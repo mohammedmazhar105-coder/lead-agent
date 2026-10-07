@@ -7,14 +7,32 @@ so downstream scoring can stay grounded in verifiable facts.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
-from app.config.defaults import load_categories
+from app.config.defaults import load_categories, normalize_category
 from app.database.repository import utc_now
 from app.models import Business, Confidence, Location, Signal, SignalCategory
 
 EVIDENCE_CONTEXT_CHARS = 60
+
+_NEGATION_RE = re.compile(
+    r"\b(?:no|not|never|without|cannot|can'?t|don'?t|doesn'?t|isn'?t|aren'?t|won'?t)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_RE = re.compile(r"[.!?:;\n]")
+
+
+def _negation_active(prefix: str) -> bool:
+    """True when the closest negation before a match has no sentence break.
+
+    Only the trailing ``EVIDENCE_CONTEXT_CHARS`` characters are considered, so
+    a negation in an earlier sentence never suppresses a later positive match.
+    """
+    last = list(_NEGATION_RE.finditer(prefix))
+    if not last:
+        return False
+    return _SENTENCE_RE.search(prefix[last[-1].end() :]) is None
 
 
 def extract_signals(
@@ -33,7 +51,13 @@ def extract_signals(
     signals: list[Signal] = []
     for rule in rules:
         pattern = re.compile(str(rule["pattern"]), re.IGNORECASE)
-        match = pattern.search(text)
+        match = None
+        for candidate in pattern.finditer(text):
+            prefix_start = max(0, candidate.start() - EVIDENCE_CONTEXT_CHARS)
+            if _negation_active(text[prefix_start : candidate.start()]):
+                continue
+            match = candidate
+            break
         if match is None:
             continue
         start = max(0, match.start() - EVIDENCE_CONTEXT_CHARS)
@@ -59,17 +83,19 @@ def metadata_signals(
     business: Business,
     locations: Sequence[Location],
     *,
-    appointment_categories: Iterable[str] | None = None,
+    categories_config: dict[str, Any] | None = None,
 ) -> list[Signal]:
     """Verifiable facts implied by the discovery record itself."""
-    if appointment_categories is None:
-        categories = load_categories()
-        appointment_categories = categories.get("target_categories", {}).get("exact", [])
-    appointment_set = {str(c).strip().lower() for c in appointment_categories}
+    if categories_config is None:
+        categories_config = load_categories()
+    appointment_set = {
+        str(c).strip().lower()
+        for c in categories_config.get("target_categories", {}).get("exact", [])
+    }
     observed = utc_now()
     signals: list[Signal] = []
 
-    category = (business.category or "").strip().lower()
+    category = normalize_category(business.category or "", categories_config)
     if category and category in appointment_set:
         signals.append(
             Signal(

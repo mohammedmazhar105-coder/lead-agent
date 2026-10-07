@@ -1,5 +1,21 @@
 {
   "supported_countries": ["US", "UK"],
+  "category_aliases": {
+    "medspa": "med spa",
+    "med-spa": "med spa",
+    "medical spa": "med spa",
+    "medicalspa": "med spa",
+    "barber shop": "barbershop",
+    "nail bar": "nail salon",
+    "nails": "nail salon",
+    "beauty parlour": "beauty salon",
+    "beauty parlor": "beauty salon",
+    "massage parlour": "massage salon",
+    "massage parlor": "massage salon",
+    "hair saloon": "hair salon",
+    "yoga": "yoga studio",
+    "pilates": "pilates studio"
+  },
   "target_categories": {
     "exact": [
       "med spa",

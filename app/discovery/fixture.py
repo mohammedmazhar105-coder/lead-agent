@@ -48,8 +48,9 @@ class FixtureProvider:
         if request.city and str(raw.get("city", "")).lower() != request.city.lower():
             return None
         if request.category:
-            category = str(raw.get("category", "")).lower()
-            if request.category.lower() not in category:
+            want = request.category.strip().lower()
+            have = str(raw.get("category", "")).lower()
+            if not have or (want not in have and have not in want):
                 return None
         locations = tuple(
             Location(
