@@ -413,6 +413,118 @@ def test_analyze_business_ai_requires_flag(db, tmp_path) -> None:
         analyze_business(repo, business.id, settings, use_ai=True)
 
 
+# --- AI budget, cache and robustness (fixes 1, 2, 11) --------------------
+
+
+def test_ai_call_budget_enforces_max_calls() -> None:
+    from app.opportunities.ai import AiCallBudget
+
+    budget = AiCallBudget(2)
+    budget.consume()
+    budget.consume()
+    with pytest.raises(ValueError, match="budget"):
+        budget.consume()
+
+
+def test_ai_analyze_consumes_budget_before_http() -> None:
+    from app.opportunities.ai import AiCallBudget
+
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    budget = AiCallBudget(1)
+    analyzer.analyze(_ai_context(), budget=budget)
+    with pytest.raises(ValueError, match="budget"):
+        analyzer.analyze(_ai_context(), budget=budget)
+    assert len(session.urls) == 1
+
+
+def test_analyze_business_forwards_budget(db, tmp_path, monkeypatch) -> None:
+    import app.opportunities.analyze as analyze_mod
+    from app.opportunities.ai import AiCallBudget
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Glow", category="med spa", country="US"))
+    settings = _ai_settings(cache_dir=str(tmp_path / "cache"))
+    captured: dict = {}
+
+    class FakeAnalyzer:
+        def __init__(self, _settings: object, **_kwargs: object) -> None:
+            pass
+
+        def analyze(self, context, *, budget=None):  # type: ignore[no-untyped-def]
+            captured["budget"] = budget
+            return analyze_mod.analyze_rules(context)
+
+    monkeypatch.setattr(analyze_mod, "AIAnalyzer", FakeAnalyzer)
+    budget = AiCallBudget(3)
+    analyze_business(repo, business.id, settings, use_ai=True, budget=budget)
+    assert captured["budget"] is budget
+
+
+def test_ai_local_endpoint_requires_no_key() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    settings = _ai_settings(ai_api_key="", ai_base_url="http://localhost:11434/v1")
+    analyzer = AIAnalyzer(settings, session=session)
+    result = analyzer.analyze(_ai_context())
+    assert result.analysis_type == AnalysisType.AI
+    assert "Authorization" not in session.calls[0]["headers"]
+
+
+def test_ai_cloud_endpoint_without_key_still_rejected() -> None:
+    analyzer = AIAnalyzer(
+        _ai_settings(ai_api_key="", ai_base_url="https://api.openai.com/v1")
+    )
+    with pytest.raises(ValueError, match="API key"):
+        analyzer.analyze(_ai_context())
+
+
+def test_ai_parses_fenced_json_content() -> None:
+    inner = json.dumps(
+        {
+            "pain_points": ["Phone booking friction observed (call_to_book)"],
+            "opportunities": [],
+            "recommended_solution": "call_to_book automation",
+        }
+    )
+    payload = {"choices": [{"message": {"content": f"```json\n{inner}\n```"}}]}
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert result.analysis_type == AnalysisType.AI
+    assert len(result.pain_points) == 1
+
+
+def test_ai_cache_reuses_response_when_enabled(tmp_path) -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    settings = _ai_settings(
+        ai_cache_enabled=True, cache_dir=str(tmp_path / "cache")
+    )
+    first_session = _StubSession(_StubResponse(200, payload))
+    first = AIAnalyzer(settings, session=first_session).analyze(_ai_context())
+    assert len(first_session.urls) == 1
+
+    class ExplodingSession:
+        def post(self, *_args: object, **_kwargs: object) -> object:
+            raise AssertionError("cache hit must not hit the network")
+
+    cached = AIAnalyzer(settings, session=ExplodingSession()).analyze(_ai_context())
+    assert cached.pain_points == first.pain_points
+    assert cached.recommended_solution == first.recommended_solution
+
+
+def test_ai_cache_disabled_by_default(tmp_path) -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    settings = _ai_settings(cache_dir=str(tmp_path / "cache"))
+    session = _StubSession(_StubResponse(200, payload))
+    AIAnalyzer(settings, session=session).analyze(_ai_context())
+    AIAnalyzer(settings, session=session).analyze(_ai_context())
+    assert len(session.urls) == 2
+    cache_root = tmp_path / "cache" / "ai"
+    assert not cache_root.exists()
+
+
 def test_opportunities_config_loads() -> None:
     config = load_opportunities()
     assert config["rules"]

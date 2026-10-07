@@ -8,7 +8,7 @@ from app.cli.main import main
 from app.config.settings import Settings
 from app.database.db import Database
 from app.database.repository import Repository
-from app.models import Business, Confidence, Signal, SignalCategory
+from app.models import AnalysisType, Business, Confidence, Opportunity, Signal, SignalCategory
 
 
 @pytest.fixture
@@ -221,3 +221,55 @@ def test_cli_packages(settings, capsys) -> None:
 def test_cli_requires_action(settings, capsys) -> None:
     code = main([], settings=settings)
     assert code == 2
+
+
+def _rule_opportunity(business_id: int):
+    return Opportunity(
+        business_id=business_id,
+        analysis_type=AnalysisType.RULE,
+        recommended_package="Basic Business Automation",
+        package_price_usd=500,
+        confidence=Confidence.INFERRED,
+    )
+
+
+def test_cli_analyze_continues_on_ai_failure(settings, capsys, monkeypatch) -> None:
+    import app.cli.main as cli_main
+
+    repo = _open_repo(settings)
+    failing, _ = repo.upsert_business(Business(name="Failing", city="A", country="US"))
+    healthy, _ = repo.upsert_business(Business(name="Healthy", city="B", country="US"))
+
+    def fake_analyze(repository, business_id, _settings, *, use_ai=False, budget=None):
+        if business_id == failing.id:
+            raise ValueError("AI call budget exhausted")
+        return _rule_opportunity(business_id)
+
+    monkeypatch.setattr(cli_main, "analyze_business", fake_analyze)
+    code = main(["analyze", "--all", "--ai"], settings=settings)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "analyze_failed" in captured.err
+    assert f"business_id={healthy.id} type=" in captured.out
+    assert f"business_id={failing.id} " not in captured.out
+
+
+def test_cmd_analyze_shares_budget_across_businesses(settings, capsys, monkeypatch) -> None:
+    import app.cli.main as cli_main
+
+    repo = _open_repo(settings)
+    repo.upsert_business(Business(name="One", city="A", country="US"))
+    repo.upsert_business(Business(name="Two", city="B", country="US"))
+
+    seen: list = []
+
+    def fake_analyze(repository, business_id, _settings, *, use_ai=False, budget=None):
+        seen.append(budget)
+        return _rule_opportunity(business_id)
+
+    monkeypatch.setattr(cli_main, "analyze_business", fake_analyze)
+    assert main(["analyze", "--all", "--ai"], settings=settings) == 0
+    assert len(seen) == 2
+    assert seen[0] is not None
+    assert seen[0] is seen[1]
+    assert seen[0].limit == settings.ai_max_calls
