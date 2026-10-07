@@ -317,7 +317,7 @@ def test_ai_requires_enabled_flag() -> None:
 
 def test_ai_requires_api_key() -> None:
     analyzer = AIAnalyzer(Settings(ai_enabled=True, ai_api_key=""))
-    with pytest.raises(ValueError, match="api key"):
+    with pytest.raises(ValueError, match="API key"):
         analyzer.analyze(_ai_context())
 
 
