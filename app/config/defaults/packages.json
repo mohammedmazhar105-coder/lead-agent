@@ -1,0 +1,41 @@
+{
+  "currency": "USD",
+  "packages": [
+    {
+      "id": "enterprise",
+      "name": "Enterprise Automation",
+      "price_usd": 1200,
+      "priority": 3,
+      "requirements": {
+        "any": [
+          { "min_locations": 5 },
+          { "min_total_score": 80, "min_complexity": 18 }
+        ]
+      }
+    },
+    {
+      "id": "multi_location",
+      "name": "Multi-Location Automation",
+      "price_usd": 1000,
+      "priority": 2,
+      "requirements": {
+        "any": [
+          { "min_locations": 2 },
+          { "min_total_score": 65 }
+        ]
+      }
+    },
+    {
+      "id": "basic",
+      "name": "Basic Business Automation",
+      "price_usd": 500,
+      "priority": 1,
+      "requirements": {}
+    }
+  ],
+  "value_estimates": {
+    "basic": { "monthly_usd": 300, "annual_usd": 3600 },
+    "multi_location": { "monthly_usd": 650, "annual_usd": 7800 },
+    "enterprise": { "monthly_usd": 800, "annual_usd": 9600 }
+  }
+}

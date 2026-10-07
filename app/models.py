@@ -48,13 +48,13 @@ class AnalysisType(StrEnum):
 class SourceRecord:
     """A retrieval event: where a batch of evidence came from."""
 
-    id: int | None
-    business_id: int | None
-    source_type: str
-    source_url: str
-    provider: str
-    summary: str
-    retrieved_at: str
+    id: int | None = None
+    business_id: int | None = None
+    source_type: str = ""
+    source_url: str = ""
+    provider: str = ""
+    summary: str = ""
+    retrieved_at: str = ""
 
 
 @dataclass(frozen=True)

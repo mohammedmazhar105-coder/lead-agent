@@ -1,0 +1,55 @@
+"""Load JSON configuration files (defaults + optional user overrides).
+
+Nothing about scoring, pricing, categories or signal rules is hard-coded in
+Python: all of it lives in ``app/config/defaults/*.json`` and can be
+overridden per deployment.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+DEFAULT_DIR = Path(__file__).resolve().parent / "defaults"
+
+
+def _load_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise FileNotFoundError(f"configuration file not found: {path}") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON in configuration file {path}: {exc}") from exc
+
+
+def _resolve(override: str | Path | None, filename: str) -> Path:
+    if override:
+        return Path(override)
+    return DEFAULT_DIR / filename
+
+
+def load_scoring(override: str | Path | None = None) -> dict[str, Any]:
+    """Scoring bands, component rules and confidence multipliers."""
+    return _load_json(_resolve(override, "scoring.json"))
+
+
+def load_packages(override: str | Path | None = None) -> dict[str, Any]:
+    """Automation packages, pricing and selection rules."""
+    return _load_json(_resolve(override, "packages.json"))
+
+
+def load_categories(override: str | Path | None = None) -> dict[str, Any]:
+    """Target business categories and OSM tag mappings for discovery."""
+    return _load_json(_resolve(override, "categories.json"))
+
+
+def load_signal_rules(override: str | Path | None = None) -> list[dict[str, Any]]:
+    """Deterministic signal extraction rules applied to fetched page text."""
+    data = _load_json(_resolve(override, "signal_rules.json"))
+    if not isinstance(data, list):
+        raise ValueError("signal_rules.json must contain a JSON array of rules")
+    return data
+
+
+__all__ = ["DEFAULT_DIR", "load_categories", "load_packages", "load_scoring", "load_signal_rules"]

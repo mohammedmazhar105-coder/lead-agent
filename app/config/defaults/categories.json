@@ -1,0 +1,57 @@
+{
+  "supported_countries": ["US", "UK"],
+  "target_categories": {
+    "exact": [
+      "med spa",
+      "beauty salon",
+      "hair salon",
+      "hairdresser",
+      "barbershop",
+      "spa",
+      "wellness clinic",
+      "aesthetic clinic",
+      "hair clinic",
+      "nail salon",
+      "massage salon",
+      "massage therapist",
+      "tanning salon"
+    ],
+    "related": [
+      "chiropractor",
+      "physiotherapy",
+      "dentist",
+      "gym",
+      "fitness studio",
+      "yoga studio",
+      "pilates studio",
+      "tattoo studio",
+      "sauna"
+    ]
+  },
+  "osm_tags": {
+    "med spa": [{ "amenity": "spa" }, { "shop": "beauty" }],
+    "beauty salon": [{ "shop": ["beauty", "cosmetics"] }, { "amenity": "beauty" }],
+    "hair salon": [{ "shop": "hairdresser" }],
+    "hairdresser": [{ "shop": "hairdresser" }],
+    "barbershop": [{ "shop": "barber" }],
+    "spa": [{ "amenity": "spa" }, { "shop": "massage" }],
+    "wellness clinic": [{ "amenity": "spa" }, { "shop": "massage" }, { "leisure": "sauna" }],
+    "aesthetic clinic": [{ "shop": "beauty" }, { "shop": "cosmetics" }],
+    "hair clinic": [{ "shop": "hairdresser" }],
+    "nail salon": [{ "shop": "nail salon" }],
+    "massage salon": [{ "shop": "massage" }],
+    "massage therapist": [{ "shop": "massage" }],
+    "tanning salon": [{ "shop": "tanning salon" }]
+  },
+  "default_osm_tags": [
+    {
+      "shop": ["hairdresser", "beauty", "cosmetics", "massage", "nail salon", "barber", "tanning salon"]
+    },
+    { "amenity": ["spa", "beauty"] },
+    { "leisure": "sauna" }
+  ],
+  "region_to_osm_area": {
+    "US": ["Texas", "California", "New York", "Florida", "Illinois"],
+    "UK": ["England", "Scotland", "Wales", "Northern Ireland"]
+  }
+}

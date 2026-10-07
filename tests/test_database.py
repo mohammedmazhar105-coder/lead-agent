@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from app.database.db import Database
 from app.database.repository import Repository
 from app.models import (
@@ -191,16 +193,14 @@ def test_opportunity_roundtrip(db: Database) -> None:
     assert opportunity.confidence == Confidence.INFERRED
 
 
-def test_foreign_key_constraints_enabled(db: Database) -> None:
-    with db.connection as conn:
-        conn.execute("PRAGMA foreign_keys")
-        conn.execute(
-            "INSERT INTO signals (business_id, source_id, category, key, value,"
-            " evidence, confidence, source_url, source_type, observed_at)"
-            " VALUES (9999, NULL, 'scale', 'k', 'v', 'e', 'VERIFIED', '', '', '')"
-        )
-    # business_id references a missing business: must fail when FKs enforced.
-    # (Enforcement is asserted through repository behaviour in test_dedup.)
+def test_foreign_key_constraints_enforced(db: Database) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        with db.connection:
+            db.connection.execute(
+                "INSERT INTO signals (business_id, source_id, category, key, value,"
+                " evidence, confidence, source_url, source_type, observed_at)"
+                " VALUES (9999, NULL, 'scale', 'k', 'v', 'e', 'VERIFIED', '', '', '')"
+            )
 
 
 def _table_names(db: Database) -> set[str]:
@@ -239,7 +239,7 @@ def test_transaction_rollback_on_error(db: Database) -> None:
             db.connection.execute(
                 "INSERT INTO signals (business_id, source_id, category, key, value,"
                 " evidence, confidence, source_url, source_type, observed_at)"
-                " VALUES (?, ?, 'scale', 'k', 'v', 'e', 'NOT_A_CONFIDENCE', '', '', '')",
+                " VALUES (?, NULL, 'scale', 'k', 'v', 'e', 'NOT_A_CONFIDENCE', '', '', '')",
                 (business.id,),
             )
     except sqlite3.IntegrityError:

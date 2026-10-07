@@ -1,0 +1,74 @@
+{
+  "component_max": 25,
+  "components": ["fit", "complexity", "automation", "buying"],
+  "bands": [
+    { "classification": "HOT", "min": 80, "max": 100 },
+    { "classification": "WARM", "min": 65, "max": 79 },
+    { "classification": "POSSIBLE", "min": 50, "max": 64 },
+    { "classification": "LOW PRIORITY", "min": 0, "max": 49 }
+  ],
+  "confidence_multipliers": {
+    "VERIFIED": 1.0,
+    "INFERRED": 0.5,
+    "UNKNOWN": 0.0
+  },
+  "components_rules": {
+    "fit": [
+      { "fact": "target_category_exact", "label": "Target category match", "points": 15 },
+      { "fact": "target_category_related", "label": "Adjacent category match", "points": 9 },
+      { "fact": "country_supported", "label": "Supported country (US/UK)", "points": 5 },
+      { "fact": "has_website", "label": "Has a website", "points": 3 },
+      { "fact": "has_contact", "label": "Has phone or address", "points": 2 }
+    ],
+    "complexity": [
+      { "fact": "multiple_locations", "label": "Multiple locations", "points": 10 },
+      { "fact": "staff_visible", "label": "Publicly visible staff/practitioners", "points": 5 },
+      { "fact": "online_booking", "label": "Online booking in use", "points": 4 },
+      { "fact": "hours_detail", "label": "Detailed opening hours", "points": 3 },
+      { "fact": "services_rich", "label": "Large service menu", "points": 3 }
+    ],
+    "automation": [
+      { "fact": "booking_friction", "label": "Manual/phone booking friction", "points": 6 },
+      { "fact": "review_pain", "label": "Reviews/evidence of operational pain", "points": 5 },
+      { "fact": "contact_form", "label": "Contact/enquiry form funnel", "points": 4 },
+      { "fact": "lead_capture", "label": "Lead capture forms", "points": 4 },
+      { "fact": "faq_burden", "label": "FAQ/customer service burden", "points": 3 },
+      { "fact": "manual_process", "label": "Manual customer workflows", "points": 3 }
+    ],
+    "buying": [
+      { "fact": "new_location", "label": "Recent/new location", "points": 7 },
+      { "fact": "hiring", "label": "Hiring signal", "points": 6 },
+      { "fact": "franchise_expansion", "label": "Franchise/multi-unit expansion", "points": 4 },
+      { "fact": "new_services", "label": "New services launched", "points": 3 },
+      { "fact": "website_redesign", "label": "Website redesign/new site", "points": 3 },
+      { "fact": "tech_adoption", "label": "Technology adoption", "points": 2 }
+    ]
+  },
+  "signal_to_fact": {
+    "staff_visible": ["has_staff_list", "team_page"],
+    "booking_friction": ["call_to_book", "manual_booking_language"],
+    "review_pain": ["review_operational_pain"],
+    "contact_form": ["contact_form"],
+    "lead_capture": ["lead_capture"],
+    "faq_burden": ["faq_burden"],
+    "manual_process": ["manual_process"],
+    "hiring": ["hiring"],
+    "new_location": ["new_location"],
+    "franchise_expansion": ["franchise_expansion"],
+    "new_services": ["new_services"],
+    "website_redesign": ["website_redesign"],
+    "tech_adoption": ["tech_adoption"],
+    "online_booking": ["online_booking"],
+    "hours_detail": ["hours_detail"],
+    "services_rich": ["services_rich", "large_service_menu"]
+  },
+  "fact_confidence": {
+    "target_category_exact": "VERIFIED",
+    "target_category_related": "VERIFIED",
+    "country_supported": "VERIFIED",
+    "has_website": "VERIFIED",
+    "has_contact": "VERIFIED",
+    "multiple_locations": "VERIFIED",
+    "appointment_based": "VERIFIED"
+  }
+}

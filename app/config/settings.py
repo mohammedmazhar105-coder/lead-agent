@@ -1,0 +1,137 @@
+"""Environment-based application settings.
+
+Secrets and machine-specific paths live in ``.env`` (never committed); this
+module only reads configuration, it never hard-codes credentials.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping, MutableMapping
+from dataclasses import dataclass
+from pathlib import Path
+
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def load_dotenv(path: str | Path, environ: MutableMapping[str, str] | None = None) -> None:
+    """Load KEY=VALUE pairs from a .env file without overriding existing vars."""
+    target = environ if environ is not None else os.environ
+    file_path = Path(path)
+    if not file_path.is_file():
+        return
+    for raw_line in file_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key and key not in target:
+            target[key] = value
+
+
+def _get_bool(env: Mapping, key: str, default: bool) -> bool:
+    raw = env.get(key)
+    if raw is None or raw == "":
+        return default
+    return str(raw).strip().lower() in _TRUE
+
+
+def _get_int(env: Mapping, key: str, default: int) -> int:
+    raw = env.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _get_float(env: Mapping, key: str, default: float) -> float:
+    raw = env.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _get_str(env: Mapping, key: str, default: str) -> str:
+    raw = env.get(key)
+    return default if raw is None or raw == "" else str(raw)
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime configuration for Lead Agent (all values configurable)."""
+
+    db_path: str = "data/lead_agent.db"
+    cache_dir: str = "data/cache"
+    export_dir: str = "data/exports"
+
+    discovery_provider: str = "overpass"
+    fixture_file: str = ""
+    user_agent: str = "LeadAgentResearch/0.1 (local research; contact: you@example.com)"
+    request_delay_seconds: float = 1.0
+
+    http_timeout: int = 15
+    max_pages_per_site: int = 5
+    respect_robots: bool = True
+    cache_ttl_seconds: int = 604800
+
+    scoring_file: str = ""
+    packages_file: str = ""
+    signal_rules_file: str = ""
+    categories_file: str = ""
+
+    ai_enabled: bool = False
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_api_key: str = ""
+    ai_model: str = "gpt-4o-mini"
+    ai_max_tokens: int = 1500
+    ai_max_calls: int = 10
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None, dotenv_path: str = ".env") -> Settings:
+        """Build settings from a mapping. ``env=None`` loads ``.env`` then os.environ."""
+        if env is None:
+            load_dotenv(dotenv_path)
+            env = dict(os.environ)
+        return cls(
+            db_path=_get_str(env, "LEAD_AGENT_DB_PATH", "data/lead_agent.db"),
+            cache_dir=_get_str(env, "LEAD_AGENT_CACHE_DIR", "data/cache"),
+            export_dir=_get_str(env, "LEAD_AGENT_EXPORT_DIR", "data/exports"),
+            discovery_provider=_get_str(env, "LEAD_AGENT_DISCOVERY_PROVIDER", "overpass"),
+            fixture_file=_get_str(env, "LEAD_AGENT_FIXTURE_FILE", ""),
+            user_agent=_get_str(
+                env,
+                "LEAD_AGENT_USER_AGENT",
+                "LeadAgentResearch/0.1 (local research; contact: you@example.com)",
+            ),
+            request_delay_seconds=_get_float(env, "LEAD_AGENT_REQUEST_DELAY_SECONDS", 1.0),
+            http_timeout=_get_int(env, "LEAD_AGENT_HTTP_TIMEOUT", 15),
+            max_pages_per_site=_get_int(env, "LEAD_AGENT_MAX_PAGES_PER_SITE", 5),
+            respect_robots=_get_bool(env, "LEAD_AGENT_RESPECT_ROBOTS", True),
+            cache_ttl_seconds=_get_int(env, "LEAD_AGENT_CACHE_TTL_SECONDS", 604800),
+            scoring_file=_get_str(env, "LEAD_AGENT_SCORING_FILE", ""),
+            packages_file=_get_str(env, "LEAD_AGENT_PACKAGES_FILE", ""),
+            signal_rules_file=_get_str(env, "LEAD_AGENT_SIGNAL_RULES_FILE", ""),
+            categories_file=_get_str(env, "LEAD_AGENT_CATEGORIES_FILE", ""),
+            ai_enabled=_get_bool(env, "LEAD_AGENT_AI_ENABLED", False),
+            ai_base_url=_get_str(env, "LEAD_AGENT_AI_BASE_URL", "https://api.openai.com/v1"),
+            ai_api_key=_get_str(env, "LEAD_AGENT_AI_API_KEY", ""),
+            ai_model=_get_str(env, "LEAD_AGENT_AI_MODEL", "gpt-4o-mini"),
+            ai_max_tokens=_get_int(env, "LEAD_AGENT_AI_MAX_TOKENS", 1500),
+            ai_max_calls=_get_int(env, "LEAD_AGENT_AI_MAX_CALLS", 10),
+        )
+
+
+__all__ = ["Settings", "load_dotenv"]

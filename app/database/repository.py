@@ -1,0 +1,489 @@
+"""Repository: all SQL access for Lead Agent.
+
+Every statement is parameterized; business logic (dedup rules) lives in
+``app.database.dedup``.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, datetime
+from typing import Any
+
+from app.database.db import Database
+from app.database.dedup import (
+    find_existing_id,
+    match_keys,
+    normalize_address,
+    normalize_domain,
+    normalize_name,
+    normalize_phone,
+    phone_last10,
+)
+from app.models import (
+    AnalysisType,
+    Business,
+    Classification,
+    Confidence,
+    LeadScore,
+    Location,
+    Opportunity,
+    ScoreContribution,
+    Signal,
+    SignalCategory,
+    SourceRecord,
+)
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+class Repository:
+    def __init__(self, database: Database) -> None:
+        self.db = database
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        return self.db.connection
+
+    # --- businesses -----------------------------------------------------
+
+    def upsert_business(self, business: Business) -> tuple[Business, bool]:
+        """Insert unless an existing business matches an identity key.
+
+        Returns ``(business, created)``. Existing records are not overwritten
+        by discovery; use :meth:`update_business` for explicit updates.
+        """
+        keys = match_keys(business)
+        existing_id = find_existing_id(self.connection, keys)
+        if existing_id is not None:
+            found = self.get_business(existing_id)
+            assert found is not None
+            return found, False
+
+        now = utc_now()
+        cursor = self.connection.execute(
+            """
+            INSERT INTO businesses (
+                name, name_norm, website, domain, domain_norm,
+                phone, phone_norm, phone_last10,
+                address, address_norm, city, city_norm,
+                region, country, category, source, source_url,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                business.name,
+                normalize_name(business.name),
+                business.website,
+                normalize_domain(business.website) if not business.domain else business.domain,
+                normalize_domain(business.domain or business.website),
+                business.phone,
+                normalize_phone(business.phone),
+                phone_last10(business.phone),
+                business.address,
+                normalize_address(business.address),
+                business.city,
+                normalize_name(business.city),
+                business.region,
+                business.country,
+                business.category,
+                business.source,
+                business.source_url,
+                now,
+                now,
+            ),
+        )
+        self.connection.commit()
+        created = self.get_business(int(cursor.lastrowid))
+        assert created is not None
+        return created, True
+
+    def get_business(self, business_id: int) -> Business | None:
+        row = self.connection.execute(
+            "SELECT * FROM businesses WHERE id = ?", (business_id,)
+        ).fetchone()
+        return _row_to_business(row) if row else None
+
+    def list_businesses(self, limit: int | None = None, offset: int = 0) -> list[Business]:
+        sql = "SELECT * FROM businesses ORDER BY id"
+        params: list[Any] = []
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        rows = self.connection.execute(sql, params).fetchall()
+        return [_row_to_business(row) for row in rows]
+
+    def update_business(self, business: Business) -> Business:
+        if business.id is None:
+            raise ValueError("business.id is required for update")
+        now = utc_now()
+        self.connection.execute(
+            """
+            UPDATE businesses SET
+                name = ?, name_norm = ?, website = ?, domain = ?, domain_norm = ?,
+                phone = ?, phone_norm = ?, phone_last10 = ?,
+                address = ?, address_norm = ?, city = ?, city_norm = ?,
+                region = ?, country = ?, category = ?, source = ?, source_url = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                business.name,
+                normalize_name(business.name),
+                business.website,
+                business.domain,
+                normalize_domain(business.domain or business.website),
+                business.phone,
+                normalize_phone(business.phone),
+                phone_last10(business.phone),
+                business.address,
+                normalize_address(business.address),
+                business.city,
+                normalize_name(business.city),
+                business.region,
+                business.country,
+                business.category,
+                business.source,
+                business.source_url,
+                now,
+                business.id,
+            ),
+        )
+        self.connection.commit()
+        updated = self.get_business(business.id)
+        if updated is None:
+            raise LookupError(f"business {business.id} not found")
+        return updated
+
+    def delete_business(self, business_id: int) -> bool:
+        cursor = self.connection.execute("DELETE FROM businesses WHERE id = ?", (business_id,))
+        self.connection.commit()
+        return cursor.rowcount > 0
+
+    # --- locations ------------------------------------------------------
+
+    def add_locations(self, business_id: int, locations: list[Location]) -> None:
+        self.connection.executemany(
+            """
+            INSERT INTO locations (
+                business_id, name, address, city, region, country,
+                latitude, longitude, source_url
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    business_id,
+                    loc.name,
+                    loc.address,
+                    loc.city,
+                    loc.region,
+                    loc.country,
+                    loc.latitude,
+                    loc.longitude,
+                    loc.source_url,
+                )
+                for loc in locations
+            ],
+        )
+        self.connection.commit()
+
+    def locations_for(self, business_id: int) -> list[Location]:
+        rows = self.connection.execute(
+            "SELECT * FROM locations WHERE business_id = ? ORDER BY id", (business_id,)
+        ).fetchall()
+        return [
+            Location(
+                id=int(row["id"]),
+                business_id=int(row["business_id"]),
+                name=row["name"],
+                address=row["address"],
+                city=row["city"],
+                region=row["region"],
+                country=row["country"],
+                latitude=row["latitude"],
+                longitude=row["longitude"],
+                source_url=row["source_url"],
+            )
+            for row in rows
+        ]
+
+    def clear_locations(self, business_id: int) -> None:
+        self.connection.execute("DELETE FROM locations WHERE business_id = ?", (business_id,))
+        self.connection.commit()
+
+    # --- sources --------------------------------------------------------
+
+    def add_source(self, source: SourceRecord) -> SourceRecord:
+        cursor = self.connection.execute(
+            """
+            INSERT INTO sources (business_id, source_type, source_url, provider, summary, retrieved_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                source.business_id,
+                source.source_type,
+                source.source_url,
+                source.provider,
+                source.summary,
+                source.retrieved_at,
+            ),
+        )
+        self.connection.commit()
+        return SourceRecord(
+            id=int(cursor.lastrowid),
+            business_id=source.business_id,
+            source_type=source.source_type,
+            source_url=source.source_url,
+            provider=source.provider,
+            summary=source.summary,
+            retrieved_at=source.retrieved_at,
+        )
+
+    def sources_for(self, business_id: int) -> list[SourceRecord]:
+        rows = self.connection.execute(
+            "SELECT * FROM sources WHERE business_id = ? ORDER BY id", (business_id,)
+        ).fetchall()
+        return [
+            SourceRecord(
+                id=int(row["id"]),
+                business_id=int(row["business_id"]),
+                source_type=row["source_type"],
+                source_url=row["source_url"],
+                provider=row["provider"],
+                summary=row["summary"],
+                retrieved_at=row["retrieved_at"],
+            )
+            for row in rows
+        ]
+
+    # --- signals --------------------------------------------------------
+
+    def add_signal(self, signal: Signal) -> Signal:
+        """Insert a signal; duplicate (business, key, source_url) is a no-op."""
+        cursor = self.connection.execute(
+            """
+            INSERT OR IGNORE INTO signals (
+                business_id, source_id, category, key, value, evidence,
+                confidence, source_url, source_type, observed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                signal.business_id,
+                signal.source_id,
+                str(signal.category),
+                signal.key,
+                signal.value,
+                signal.evidence,
+                str(signal.confidence),
+                signal.source_url,
+                signal.source_type,
+                signal.observed_at,
+            ),
+        )
+        self.connection.commit()
+        if cursor.rowcount == 0:
+            row = self.connection.execute(
+                """
+                SELECT * FROM signals
+                WHERE business_id = ? AND key = ? AND source_url = ? LIMIT 1
+                """,
+                (signal.business_id, signal.key, signal.source_url),
+            ).fetchone()
+        else:
+            row = self.connection.execute(
+                "SELECT * FROM signals WHERE id = ?", (int(cursor.lastrowid),)
+            ).fetchone()
+        assert row is not None
+        return _row_to_signal(row)
+
+    def signals_for(self, business_id: int) -> list[Signal]:
+        rows = self.connection.execute(
+            "SELECT * FROM signals WHERE business_id = ? ORDER BY id", (business_id,)
+        ).fetchall()
+        return [_row_to_signal(row) for row in rows]
+
+    # --- lead scores ----------------------------------------------------
+
+    def save_score(self, score: LeadScore) -> LeadScore:
+        cursor = self.connection.execute(
+            """
+            INSERT INTO lead_scores (
+                business_id, total, classification, fit, complexity, automation,
+                buying, contributions_json, scored_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                score.business_id,
+                score.total,
+                str(score.classification),
+                score.fit,
+                score.complexity,
+                score.automation,
+                score.buying,
+                json.dumps([_contribution_to_dict(c) for c in score.contributions]),
+                score.scored_at or utc_now(),
+            ),
+        )
+        self.connection.commit()
+        return self.get_score(int(cursor.lastrowid))  # type: ignore[return-value]
+
+    def get_score(self, score_id: int) -> LeadScore | None:
+        row = self.connection.execute(
+            "SELECT * FROM lead_scores WHERE id = ?", (score_id,)
+        ).fetchone()
+        return _row_to_score(row) if row else None
+
+    def latest_score(self, business_id: int) -> LeadScore | None:
+        row = self.connection.execute(
+            "SELECT * FROM lead_scores WHERE business_id = ? ORDER BY id DESC LIMIT 1",
+            (business_id,),
+        ).fetchone()
+        return _row_to_score(row) if row else None
+
+    # --- opportunities --------------------------------------------------
+
+    def save_opportunity(self, opportunity: Opportunity) -> Opportunity:
+        """Insert or replace the analysis of a given type for a business."""
+        self.connection.execute(
+            """
+            INSERT OR REPLACE INTO opportunities (
+                business_id, analysis_type, pain_points_json, opportunities_json,
+                recommended_solution, recommended_package, package_price_usd,
+                estimated_monthly_value_usd, confidence, reasoning,
+                ungrounded_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                opportunity.business_id,
+                str(opportunity.analysis_type),
+                json.dumps(list(opportunity.pain_points)),
+                json.dumps(list(opportunity.opportunities)),
+                opportunity.recommended_solution,
+                opportunity.recommended_package,
+                opportunity.package_price_usd,
+                opportunity.estimated_monthly_value_usd,
+                str(opportunity.confidence),
+                opportunity.reasoning,
+                json.dumps(list(opportunity.ungrounded_claims)),
+                opportunity.created_at or utc_now(),
+            ),
+        )
+        self.connection.commit()
+        return (
+            self.opportunity_for(opportunity.business_id, opportunity.analysis_type)
+            or opportunity
+        )
+
+    def opportunity_for(
+        self,
+        business_id: int,
+        analysis_type: AnalysisType | None = None,
+    ) -> Opportunity | None:
+        sql = "SELECT * FROM opportunities WHERE business_id = ?"
+        params: list[Any] = [business_id]
+        if analysis_type is not None:
+            sql += " AND analysis_type = ?"
+            params.append(str(analysis_type))
+        sql += " ORDER BY id DESC LIMIT 1"
+        row = self.connection.execute(sql, params).fetchone()
+        return _row_to_opportunity(row) if row else None
+
+
+# --- row helpers ---------------------------------------------------------
+
+
+def _row_to_business(row: sqlite3.Row) -> Business:
+    return Business(
+        id=int(row["id"]),
+        name=row["name"],
+        website=row["website"],
+        domain=row["domain"],
+        phone=row["phone"],
+        address=row["address"],
+        city=row["city"],
+        region=row["region"],
+        country=row["country"],
+        category=row["category"],
+        source=row["source"],
+        source_url=row["source_url"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_signal(row: sqlite3.Row) -> Signal:
+    return Signal(
+        id=int(row["id"]),
+        business_id=int(row["business_id"]),
+        source_id=row["source_id"],
+        category=SignalCategory(row["category"]),
+        key=row["key"],
+        value=row["value"],
+        evidence=row["evidence"],
+        confidence=Confidence(row["confidence"]),
+        source_url=row["source_url"],
+        source_type=row["source_type"],
+        observed_at=row["observed_at"],
+    )
+
+
+def _contribution_to_dict(contribution: ScoreContribution) -> dict[str, Any]:
+    return {
+        "component": str(contribution.component),
+        "key": contribution.key,
+        "label": contribution.label,
+        "points": contribution.points,
+        "confidence": str(contribution.confidence),
+        "evidence": contribution.evidence,
+    }
+
+
+def _row_to_score(row: sqlite3.Row) -> LeadScore:
+    raw = json.loads(row["contributions_json"])
+    contributions = tuple(
+        ScoreContribution(
+            component=item["component"],
+            key=item["key"],
+            label=item["label"],
+            points=float(item["points"]),
+            confidence=Confidence(item["confidence"]),
+            evidence=item.get("evidence", ""),
+        )
+        for item in raw
+    )
+    return LeadScore(
+        id=int(row["id"]),
+        business_id=int(row["business_id"]),
+        total=int(row["total"]),
+        classification=Classification(row["classification"]),
+        fit=int(row["fit"]),
+        complexity=int(row["complexity"]),
+        automation=int(row["automation"]),
+        buying=int(row["buying"]),
+        contributions=contributions,
+        scored_at=row["scored_at"],
+    )
+
+
+def _row_to_opportunity(row: sqlite3.Row) -> Opportunity:
+    return Opportunity(
+        id=int(row["id"]),
+        business_id=int(row["business_id"]),
+        analysis_type=AnalysisType(row["analysis_type"]),
+        pain_points=tuple(json.loads(row["pain_points_json"])),
+        opportunities=tuple(json.loads(row["opportunities_json"])),
+        recommended_solution=row["recommended_solution"],
+        recommended_package=row["recommended_package"],
+        package_price_usd=int(row["package_price_usd"]),
+        estimated_monthly_value_usd=int(row["estimated_monthly_value_usd"]),
+        confidence=Confidence(row["confidence"]),
+        reasoning=row["reasoning"],
+        ungrounded_claims=tuple(json.loads(row["ungrounded_json"])),
+        created_at=row["created_at"],
+    )
+
+
+__all__ = ["Repository", "utc_now"]

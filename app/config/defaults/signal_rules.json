@@ -1,0 +1,116 @@
+[
+  {
+    "key": "online_booking",
+    "category": "scale",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(book (online|an appointment (online|now))|online booking|schedule (an appointment )?online|booking system|appointment scheduler|acuity|fresha|booksy|vagaro|mindbody|setmore|treatwell|phorest|square appointments)\\b"
+  },
+  {
+    "key": "call_to_book",
+    "category": "operational",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(call (us )?to book|phone (us )?to (book|reserve|schedule)|book by (phone|call)|ring us to book|email (us )?to book)\\b"
+  },
+  {
+    "key": "manual_booking_language",
+    "category": "operational",
+    "confidence": "INFERRED",
+    "pattern": "\\b(dm (us )?to book|text (us )?to book|whatsapp (us )?to book|send us a (message|dm) to book|please call us for appointments?)\\b"
+  },
+  {
+    "key": "contact_form",
+    "category": "operational",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(contact us|get in touch|send us a (message|enquiry|inquiry)|enquiry form|inquiry form|contact form)\\b"
+  },
+  {
+    "key": "lead_capture",
+    "category": "operational",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(sign up|subscribe|newsletter|leave your (details|email|number)|request a (call|quote|consultation|callback)|book a (free )?consultation)\\b"
+  },
+  {
+    "key": "faq_burden",
+    "category": "operational",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(frequently asked questions|\\bfaqs?\\b|common questions)\\b"
+  },
+  {
+    "key": "manual_process",
+    "category": "operational",
+    "confidence": "INFERRED",
+    "pattern": "\\b(fill out (our )?(paper )?form|paper form|manual (booking|confirmation)|we will (call|text) you back to confirm|confirmation by (phone|email) only)\\b"
+  },
+  {
+    "key": "review_operational_pain",
+    "category": "operational",
+    "confidence": "INFERRED",
+    "pattern": "\\b(wait(ed)? (too long|forever)|long wait|no one answered|couldn'?t (get through|book|reach)|hard to (book|reach)|difficult to (book|reach)|overbooked|double[- ]booked|slow response|went unanswered|left (a |several )?(message|voicemail) (with )?no (reply|response)|booked (the )?wrong (time|slot))\\b"
+  },
+  {
+    "key": "multiple_locations",
+    "category": "scale",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(our locations|multiple locations|our (branches|studios|clinics)|locations (page|near you)|find us at)\\b"
+  },
+  {
+    "key": "has_staff_list",
+    "category": "scale",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(our team|meet the team|our (stylists|therapists|aestheticians|practitioners|artists|nurses|doctors|barbers|masseuses)|team of \\d+|\\d+ (stylists|therapists|practitioners|artists|staff))\\b"
+  },
+  {
+    "key": "hours_detail",
+    "category": "scale",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(opening hours|opening times|hours:|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b"
+  },
+  {
+    "key": "services_rich",
+    "category": "scale",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(our (services|treatments)|full (service|treatment) menu|price list|service menu|browse our treatments)\\b"
+  },
+  {
+    "key": "hiring",
+    "category": "buying",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(now hiring|we'?re hiring|we are hiring|join our team|careers|job opening|looking for (a |an |our next )?(therapist|stylist|aesthetician|nurse|barber|masseur|receptionist|front desk|practitioner))\\b"
+  },
+  {
+    "key": "new_location",
+    "category": "buying",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(grand opening|now open(ing)? in|new(ly)? (opened|launched) (our )?(new )?(location|studio|clinic|branch|site)|expanding to|second (location|studio|branch|clinic)|our (new|latest) (location|studio|clinic|branch))\\b"
+  },
+  {
+    "key": "franchise_expansion",
+    "category": "buying",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(franchise opportunities|franchising|become (a )?(franchisee|an owner)|multi-unit|own (a|your own) (franchise|studio|clinic))\\b"
+  },
+  {
+    "key": "new_services",
+    "category": "buying",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(new (service|treatment)|now offering|introducing our|just launched|new to (our )?menu|added (a|our) new)\\b"
+  },
+  {
+    "key": "website_redesign",
+    "category": "buying",
+    "confidence": "INFERRED",
+    "pattern": "\\b(new website|website redesign|redesigned (our )?site|our refreshed (website|site))\\b"
+  },
+  {
+    "key": "tech_adoption",
+    "category": "buying",
+    "confidence": "INFERRED",
+    "pattern": "\\b(new (system|software|app|portal)|we'?ve upgraded|now using|automated (reminders|confirmations))\\b"
+  },
+  {
+    "key": "appointment_based",
+    "category": "scale",
+    "confidence": "VERIFIED",
+    "pattern": "\\b(appointments? (required|only|recommended)|by appointment|book(ing)? (an )?appointment|reserve (a|your) (slot|time|appointment))\\b"
+  }
+]
