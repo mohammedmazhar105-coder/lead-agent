@@ -169,6 +169,60 @@ def test_lead_score_roundtrip(db: Database) -> None:
     assert latest.contributions[0].key == "target_category_exact"
 
 
+def test_latest_observed_at_and_score_staleness(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Spa Co", city="Austin", country="US"))
+    assert business.id is not None
+
+    # No evidence and no score yet.
+    assert repo.latest_observed_at(business.id) == ""
+    assert repo.is_score_stale(business.id) is False
+
+    repo.add_signal(
+        Signal(
+            business_id=business.id,
+            category=SignalCategory.SCALE,
+            key="online_booking",
+            value="present",
+            evidence="Book online",
+            confidence=Confidence.VERIFIED,
+            source_url="https://spa.example/",
+            observed_at="2026-10-01T00:00:00+00:00",
+        )
+    )
+    assert repo.latest_observed_at(business.id) == "2026-10-01T00:00:00+00:00"
+    # Evidence without a score is unscored, not stale.
+    assert repo.is_score_stale(business.id) is False
+
+    repo.save_score(
+        LeadScore(
+            business_id=business.id,
+            total=50,
+            classification=Classification.POSSIBLE,
+            fit=15,
+            complexity=10,
+            automation=15,
+            buying=10,
+            scored_at="2026-10-02T00:00:00+00:00",
+        )
+    )
+    assert repo.is_score_stale(business.id) is False
+
+    # A newer source makes the stored score stale.
+    repo.add_source(
+        SourceRecord(
+            business_id=business.id,
+            source_type="website",
+            source_url="https://spa.example/",
+            provider="website_fetcher",
+            summary="refetched",
+            retrieved_at="2026-10-03T00:00:00+00:00",
+        )
+    )
+    assert repo.latest_observed_at(business.id) == "2026-10-03T00:00:00+00:00"
+    assert repo.is_score_stale(business.id) is True
+
+
 def test_opportunity_roundtrip(db: Database) -> None:
     repo = Repository(db)
     business, _ = repo.upsert_business(

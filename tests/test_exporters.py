@@ -14,6 +14,8 @@ from app.models import (
     Confidence,
     LeadScore,
     Opportunity,
+    Signal,
+    SignalCategory,
 )
 
 
@@ -111,6 +113,74 @@ def test_build_lead_rows_without_score(db) -> None:
     assert rows[0]["score"] == ""
     assert rows[0]["classification"] == ""
     assert rows[0]["package"] == ""
+    assert rows[0]["score_stale"] == ""
+
+
+def test_build_lead_rows_reports_score_staleness(db) -> None:
+    from app.exporters.leads import ROW_COLUMNS
+
+    repo = Repository(db)
+    for name, city in [("Fresh", "Austin"), ("Stale", "Dallas"), ("Unscored", "Denver")]:
+        repo.upsert_business(Business(name=name, city=city, country="US", category="spa"))
+    businesses = {b.name: b for b in repo.list_businesses()}
+
+    fresh = businesses["Fresh"]
+    repo.save_score(
+        LeadScore(
+            business_id=fresh.id,
+            total=50,
+            classification=Classification.POSSIBLE,
+            fit=15,
+            complexity=10,
+            automation=15,
+            buying=10,
+            scored_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    repo.add_signal(
+        Signal(
+            business_id=fresh.id,
+            category=SignalCategory.SCALE,
+            key="online_booking",
+            value="present",
+            evidence="Book online",
+            confidence=Confidence.VERIFIED,
+            source_url="https://fresh.example/",
+            observed_at="2026-10-06T00:00:00+00:00",
+        )
+    )
+
+    stale = businesses["Stale"]
+    repo.save_score(
+        LeadScore(
+            business_id=stale.id,
+            total=40,
+            classification=Classification.LOW_PRIORITY,
+            fit=10,
+            complexity=10,
+            automation=10,
+            buying=10,
+            scored_at="2026-10-01T00:00:00+00:00",
+        )
+    )
+    repo.add_signal(
+        Signal(
+            business_id=stale.id,
+            category=SignalCategory.OPERATIONAL,
+            key="call_to_book",
+            value="call to book",
+            evidence="Call us to book",
+            confidence=Confidence.VERIFIED,
+            source_url="https://stale.example/",
+            observed_at="2026-10-05T00:00:00+00:00",
+        )
+    )
+
+    rows = {r["name"]: r for r in build_lead_rows(repo)}
+    assert rows["Fresh"]["score_stale"] == "false"
+    assert rows["Stale"]["score_stale"] == "true"
+    assert rows["Unscored"]["score_stale"] == ""
+    assert "score_stale" in ROW_COLUMNS
 
 
 def test_build_lead_rows_empty_db(db) -> None:

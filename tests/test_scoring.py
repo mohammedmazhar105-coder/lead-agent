@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from app.config.defaults import load_scoring
 from app.database.repository import Repository
-from app.models import Business, Classification, Confidence, Location, Signal, SignalCategory
+from app.models import (
+    Business,
+    Classification,
+    Confidence,
+    LeadScore,
+    Location,
+    Signal,
+    SignalCategory,
+)
 from app.scoring.engine import Fact, build_facts, classify, compute_score, score_business
 
 
@@ -309,3 +317,48 @@ def test_multi_location_business_gets_complexity_points(db, tmp_path) -> None:
     contribution = next(c for c in score.contributions if c.key == "multiple_locations")
     assert contribution.points == 10.0
     assert score.complexity >= 10
+
+
+def test_build_context_rescores_stale_scores(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.opportunities.analyze import build_context
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(name="Glow", category="med spa", country="US", city="Austin")
+    )
+    repo.save_score(
+        LeadScore(
+            business_id=business.id,
+            total=10,
+            classification=Classification.LOW_PRIORITY,
+            fit=3,
+            complexity=2,
+            automation=3,
+            buying=2,
+            scored_at="2000-01-01T00:00:00+00:00",
+        )
+    )
+    repo.add_signal(
+        Signal(
+            business_id=business.id,
+            category=SignalCategory.SCALE,
+            key="online_booking",
+            value="present",
+            evidence="Book online via our scheduling page",
+            confidence=Confidence.VERIFIED,
+            source_url="https://glow.example/",
+            observed_at="2000-01-02T00:00:00+00:00",
+        )
+    )
+    assert repo.is_score_stale(business.id) is True
+
+    settings = Settings(cache_dir=str(tmp_path / "cache"))
+    context = build_context(repo, business.id, settings)
+    assert context.score.scored_at > "2000-01-02T00:00:00+00:00"
+    assert repo.is_score_stale(business.id) is False
+
+    # A fresh score is reused instead of re-scored on the next call.
+    first_scored_at = context.score.scored_at
+    again = build_context(repo, business.id, settings)
+    assert again.score.scored_at == first_scored_at
