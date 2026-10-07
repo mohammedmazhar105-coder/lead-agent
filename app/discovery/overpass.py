@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from math import asin, cos, radians, sin, sqrt
 from typing import Any
 from urllib.parse import quote
 
 from app.config.defaults import load_categories
 from app.config.settings import Settings
+from app.database.dedup import normalize_address, normalize_domain, phone_last10
 from app.discovery.base import DiscoveredBusiness, DiscoveryRequest
 from app.logging_utils import get_logger
 from app.models import Location
@@ -27,6 +30,61 @@ OSM_ELEMENT_URL = "https://www.openstreetmap.org/{element_type}/{element_id}"
 
 CITY_RADIUS_M = 8000
 REGION_RADIUS_M = 40000
+# Two elements may only be grouped as one business if their coordinates agree
+# to within this distance (or coordinates are missing and identity keys decide).
+SAME_BUSINESS_MAX_DISTANCE_M = 5000
+
+_MAX_ATTEMPTS = 3
+_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})
+_MAX_BACKOFF_SECONDS = 8.0
+
+
+def _sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _retry_delay(response: Any, attempt: int) -> float:
+    headers = getattr(response, "headers", None) or {}
+    try:
+        retry_after = str(headers.get("Retry-After", ""))
+        if retry_after:
+            return min(_MAX_BACKOFF_SECONDS, max(0.0, float(retry_after)))
+    except (TypeError, ValueError):
+        pass
+    return min(_MAX_BACKOFF_SECONDS, 1.0 * (2**attempt))
+
+
+def _request_json(fetch: Callable[[], Any], *, service: str) -> Any:
+    """Perform an HTTP request with bounded retries and friendly errors.
+
+    Retries transient failures (408/429/502/503/504 and network errors) with
+    capped exponential backoff, honouring ``Retry-After`` when present. Any
+    other outcome raises ``ValueError`` with a message naming ``service``.
+    """
+    last_detail = "no response"
+    next_delay = 1.0
+    for attempt in range(_MAX_ATTEMPTS):
+        if attempt:
+            _sleep(next_delay)
+        try:
+            response = fetch()
+        except Exception as exc:  # noqa: BLE001 - surfaced as a clean domain error
+            last_detail = f"network error: {exc}"
+            next_delay = _retry_delay(None, attempt)
+            continue
+        status = getattr(response, "status_code", 0)
+        if status == 200:
+            try:
+                return response.json()
+            except (ValueError, TypeError):
+                raise ValueError(f"{service} returned a non-JSON response") from None
+        last_detail = f"HTTP {status}"
+        if status not in _RETRYABLE_STATUSES:
+            raise ValueError(f"{service} request failed: HTTP {status}")
+        next_delay = _retry_delay(response, attempt)
+    raise ValueError(
+        f"{service} request failed after {_MAX_ATTEMPTS} attempts: {last_detail}"
+    )
 
 
 @dataclass(frozen=True)
@@ -47,12 +105,18 @@ def resolve_area(
     place = request.city or request.region
     if not place:
         raise ValueError("city or region is required for location-based discovery")
-    query = ", ".join(part for part in (place, request.region, request.country) if part)
-    if request.city and request.region and request.region != request.city:
-        query = ", ".join(part for part in (request.city, request.country) if part)
+    parts = [place]
+    region = (request.region or "").strip()
+    if region and region.lower() != place.lower():
+        parts.append(region)
+    if request.country:
+        parts.append(request.country)
+    query = ", ".join(parts)
     url = f"{NOMINATIM_URL}/search?format=json&limit=1&q={quote(query)}"
-    response = session.get(url, headers={"User-Agent": user_agent}, timeout=timeout)
-    payload = response.json()
+    payload = _request_json(
+        lambda: session.get(url, headers={"User-Agent": user_agent}, timeout=timeout),
+        service="Nominatim",
+    )
     return parse_nominatim(payload)
 
 
@@ -106,9 +170,10 @@ def build_overpass_query(
 def parse_overpass(payload: Any, request: DiscoveryRequest) -> list[DiscoveredBusiness]:
     """Convert Overpass elements into provider-neutral businesses.
 
-    Elements sharing a business name are grouped: the first element becomes
-    the primary record, the rest become additional locations (real evidence of
-    a multi-site business).
+    Elements are grouped into one business only when they share a name AND
+    identity evidence (same phone, website/domain or address) within
+    :data:`SAME_BUSINESS_MAX_DISTANCE_M`. Shared names alone never merge
+    distinct businesses.
     """
     elements = payload.get("elements", []) if isinstance(payload, dict) else []
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -124,38 +189,127 @@ def parse_overpass(payload: Any, request: DiscoveryRequest) -> list[DiscoveredBu
         grouped[name].append(element)
 
     results: list[DiscoveredBusiness] = []
-    for name in order[: request.limit]:
-        group = grouped[name]
-        primary_tags = _merged_tags(group)
-        primary_element = group[0]
-        city = str(primary_tags.get("addr:city", "") or request.city)
-        locations = tuple(_element_location(name, element, request) for element in group)
-        results.append(
-            DiscoveredBusiness(
-                name=name,
-                website=str(
-                    primary_tags.get("website")
-                    or primary_tags.get("contact:website")
-                    or primary_tags.get("url")
-                    or ""
-                ),
-                phone=str(
-                    primary_tags.get("phone") or primary_tags.get("contact:phone") or ""
-                ),
-                address=_address(primary_tags),
-                city=city,
-                region=request.region,
-                country=request.country,
-                category=request.category,
-                source="overpass",
-                source_url=OSM_ELEMENT_URL.format(
-                    element_type=primary_element.get("type", "node"),
-                    element_id=primary_element.get("id", ""),
-                ),
-                locations=locations,
-            )
-        )
+    for name in order:
+        for cluster in _cluster_elements(grouped[name]):
+            if len(results) >= request.limit:
+                return results
+            results.append(_business_from_cluster(name, cluster, request))
     return results
+
+
+def _business_from_cluster(
+    name: str, cluster: list[dict[str, Any]], request: DiscoveryRequest
+) -> DiscoveredBusiness:
+    primary_tags = _merged_tags(cluster)
+    primary_element = cluster[0]
+    city = str(primary_tags.get("addr:city", "") or request.city)
+    locations = tuple(_element_location(name, element, request) for element in cluster)
+    return DiscoveredBusiness(
+        name=name,
+        website=str(
+            primary_tags.get("website")
+            or primary_tags.get("contact:website")
+            or primary_tags.get("url")
+            or ""
+        ),
+        phone=str(
+            primary_tags.get("phone") or primary_tags.get("contact:phone") or ""
+        ),
+        address=_address(primary_tags),
+        city=city,
+        region=request.region,
+        country=request.country,
+        category=request.category,
+        source="overpass",
+        source_url=OSM_ELEMENT_URL.format(
+            element_type=primary_element.get("type", "node"),
+            element_id=primary_element.get("id", ""),
+        ),
+        locations=locations,
+    )
+
+
+def _identity_keys(element: dict[str, Any]) -> set[str]:
+    """Identity evidence for one OSM element: phone, domain or full address."""
+    tags = element.get("tags") or {}
+    keys: set[str] = set()
+    for raw in (tags.get("phone"), tags.get("contact:phone")):
+        last10 = phone_last10(str(raw or ""))
+        if last10:
+            keys.add(f"phone:{last10}")
+    for raw in (tags.get("website"), tags.get("contact:website"), tags.get("url")):
+        domain = normalize_domain(str(raw or ""))
+        if domain:
+            keys.add(f"domain:{domain}")
+    if tags.get("addr:housenumber") and tags.get("addr:street"):
+        keys.add(f"address:{normalize_address(_address(tags))}")
+    return keys
+
+
+def _element_coords(element: dict[str, Any]) -> tuple[float, float] | None:
+    latitude = element.get("lat")
+    longitude = element.get("lon")
+    center = element.get("center") or {}
+    if latitude is None:
+        latitude = center.get("lat")
+    if longitude is None:
+        longitude = center.get("lon")
+    if latitude is None or longitude is None:
+        return None
+    return float(latitude), float(longitude)
+
+
+def _haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lon1 = a
+    lat2, lon2 = b
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    h = (
+        sin(dlat / 2) ** 2
+        + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    )
+    return 2 * 6371000 * asin(sqrt(h))
+
+
+def _within_distance(
+    a: dict[str, Any], b: dict[str, Any], max_distance_m: int
+) -> bool:
+    coords_a = _element_coords(a)
+    coords_b = _element_coords(b)
+    if coords_a is None or coords_b is None:
+        return True  # distance unknown: identity keys alone decide
+    return _haversine_m(coords_a, coords_b) <= max_distance_m
+
+
+def _cluster_elements(
+    elements: list[dict[str, Any]],
+) -> list[list[dict[str, Any]]]:
+    """Union-find grouping: shared identity key AND distance guard."""
+    parent = list(range(len(elements)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        root_left, root_right = find(left), find(right)
+        if root_left != root_right:
+            parent[root_right] = root_left
+
+    keys = [_identity_keys(element) for element in elements]
+    for i in range(len(elements)):
+        for j in range(i + 1, len(elements)):
+            if not (keys[i] and keys[j]) or not (keys[i] & keys[j]):
+                continue
+            if _within_distance(elements[i], elements[j], SAME_BUSINESS_MAX_DISTANCE_M):
+                union(i, j)
+
+    clusters: dict[int, list[dict[str, Any]]] = {}
+    for index, element in enumerate(elements):
+        clusters.setdefault(find(index), []).append(element)
+    return list(clusters.values())
 
 
 def _merged_tags(group: list[dict[str, Any]]) -> dict[str, str]:
@@ -179,21 +333,15 @@ def _element_location(
     name: str, element: dict[str, Any], request: DiscoveryRequest
 ) -> Location:
     tags = element.get("tags") or {}
-    latitude = element.get("lat")
-    longitude = element.get("lon")
-    center = element.get("center") or {}
-    if latitude is None:
-        latitude = center.get("lat")
-    if longitude is None:
-        longitude = center.get("lon")
+    coords = _element_coords(element)
     return Location(
         name=name,
         address=_address(tags),
         city=str(tags.get("addr:city", "") or request.city),
         region=request.region,
         country=request.country,
-        latitude=float(latitude) if latitude is not None else None,
-        longitude=float(longitude) if longitude is not None else None,
+        latitude=coords[0] if coords else None,
+        longitude=coords[1] if coords else None,
         source_url=OSM_ELEMENT_URL.format(
             element_type=element.get("type", "node"),
             element_id=element.get("id", ""),
@@ -240,7 +388,8 @@ class OverpassProvider:
                 f"could not resolve location for "
                 f"{', '.join(p for p in (request.city, request.region, request.country) if p)}"
             )
-        time.sleep(settings.request_delay_seconds)
+        if settings.request_delay_seconds > 0:
+            _sleep(settings.request_delay_seconds)
         radius = CITY_RADIUS_M if request.city else REGION_RADIUS_M
         query = build_overpass_query(
             request.category,
@@ -256,13 +405,15 @@ class OverpassProvider:
             radius,
             request.limit,
         )
-        response = self.session.post(
-            OVERPASS_URL,
-            data={"data": query},
-            headers={"User-Agent": settings.user_agent},
-            timeout=max(settings.http_timeout, 60),
+        payload = _request_json(
+            lambda: self.session.post(
+                OVERPASS_URL,
+                data={"data": query},
+                headers={"User-Agent": settings.user_agent},
+                timeout=max(settings.http_timeout, 60),
+            ),
+            service="Overpass",
         )
-        payload = response.json()
         results = parse_overpass(payload, request)
         logger.info("discovery.complete provider=overpass count=%s", len(results))
         return results

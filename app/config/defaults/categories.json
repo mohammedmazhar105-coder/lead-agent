@@ -38,14 +38,24 @@
     "wellness clinic": [{ "amenity": "spa" }, { "shop": "massage" }, { "leisure": "sauna" }],
     "aesthetic clinic": [{ "shop": "beauty" }, { "shop": "cosmetics" }],
     "hair clinic": [{ "shop": "hairdresser" }],
-    "nail salon": [{ "shop": "nail salon" }],
+    "nail salon": [{ "shop": ["nail salon", "nail_salon"] }],
     "massage salon": [{ "shop": "massage" }],
     "massage therapist": [{ "shop": "massage" }],
-    "tanning salon": [{ "shop": "tanning salon" }]
+    "tanning salon": [{ "shop": ["tanning salon", "tanning_salon"] }]
   },
   "default_osm_tags": [
     {
-      "shop": ["hairdresser", "beauty", "cosmetics", "massage", "nail salon", "barber", "tanning salon"]
+      "shop": [
+        "hairdresser",
+        "beauty",
+        "cosmetics",
+        "massage",
+        "nail salon",
+        "nail_salon",
+        "barber",
+        "tanning salon",
+        "tanning_salon"
+      ]
     },
     { "amenity": ["spa", "beauty"] },
     { "leisure": "sauna" }
