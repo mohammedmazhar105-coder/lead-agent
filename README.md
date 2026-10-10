@@ -97,6 +97,12 @@ confidence. Details:
   (`localhost`, `127.0.0.1`, `::1`, `.local`) work keyless
 - `LEAD_AGENT_AI_MAX_CALLS` caps AI HTTP calls per `analyze --ai` invocation;
   cache hits do not consume budget
+- `LEAD_AGENT_AI_MAX_TOKENS` (default 1024) is the output budget per attempt;
+  local endpoints also receive `reasoning_effort=none` so thinking models
+  (e.g. Ollama qwen3) do not burn the budget on a reasoning trace
+- Unusable AI output (HTTP 200 with empty content, or non-JSON content) is
+  retried **once** with the same model, token budget and timeout, then fails
+  as a recoverable error; timeouts and HTTP errors are never retried
 - `LEAD_AGENT_AI_TIMEOUT` (default 600 s) applies to AI generation, which can
   take minutes on local CPU models
 - `LEAD_AGENT_AI_CACHE_ENABLED=true` reuses prior AI responses keyed by a hash

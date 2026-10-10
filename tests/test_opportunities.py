@@ -126,6 +126,38 @@ def test_ground_claims_matches_evidence_tokens() -> None:
     assert ungrounded == []
 
 
+def test_ground_claims_keeps_correctly_cited_claim() -> None:
+    grounded, ungrounded = ground_claims(
+        ["Customers must phone to book (call_to_book)"],
+        signal_keys=["call_to_book"],
+        evidence=["please call us to book"],
+    )
+    assert grounded == ["Customers must phone to book (call_to_book)"]
+    assert ungrounded == []
+
+
+def test_ground_claims_flags_missing_citation() -> None:
+    grounded, ungrounded = ground_claims(
+        ["The business lacks a modern digital strategy"],
+        signal_keys=["call_to_book"],
+        evidence=["please call us to book"],
+    )
+    assert grounded == []
+    assert ungrounded == ["The business lacks a modern digital strategy"]
+
+
+def test_ground_claims_flags_fabricated_signal_key() -> None:
+    grounded, ungrounded = ground_claims(
+        ["The business lacks a modern digital strategy (invented_key)"],
+        signal_keys=["call_to_book"],
+        evidence=["please call us to book"],
+    )
+    assert grounded == []
+    assert ungrounded == [
+        "The business lacks a modern digital strategy (invented_key)"
+    ]
+
+
 # --- rule-based analyzer --------------------------------------------------
 
 
@@ -354,6 +386,46 @@ def test_ai_grounding_splits_claims() -> None:
     assert result.confidence == Confidence.INFERRED
 
 
+def test_ai_cited_claim_grounded_fabricated_claim_ungrounded() -> None:
+    payload = _ai_payload(
+        pains=["Phone booking friction observed (call_to_book)"],
+        opportunities=["Buy our enterprise CRM (invented_key)"],
+    )
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert len(result.pain_points) == 1
+    assert result.opportunities == ()
+    assert any("invented_key" in claim for claim in result.ungrounded_claims)
+    assert result.confidence == Confidence.INFERRED
+
+
+def test_ai_missing_citation_is_ungrounded() -> None:
+    payload = _ai_payload(
+        pains=["The business lacks a modern digital strategy"],
+        opportunities=[],
+    )
+    session = _StubSession(_StubResponse(200, payload))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert result.pain_points == ()
+    assert len(result.ungrounded_claims) == 1
+    assert result.confidence == Confidence.UNKNOWN
+
+
+def test_ai_prompt_lists_allowed_keys_and_demands_citations() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    AIAnalyzer(_ai_settings(), session=session).analyze(_ai_context())
+    system = session.calls[0]["json"]["messages"][0]["content"]
+    user = session.calls[0]["json"]["messages"][1]["content"]
+    assert "Allowed signal keys" in system
+    assert "(call_to_book)" in system  # worked few-shot example cites a key
+    assert "Allowed signal keys" in user
+    assert "call_to_book" in user
+    assert "every opportunity must end with (signal_key)" in user
+
+
 def test_ai_never_reports_verified_confidence() -> None:
     payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
     session = _StubSession(_StubResponse(200, payload))
@@ -373,11 +445,12 @@ def test_ai_all_ungrounded_is_unknown_confidence() -> None:
 
 
 def test_ai_invalid_json_raises() -> None:
-    payload = {"choices": [{"message": {"content": "not json"}}]}
-    session = _StubSession(_StubResponse(200, payload))
+    bad = _StubResponse(200, {"choices": [{"message": {"content": "not json"}}]})
+    session = _StubSessionSeq([bad, bad])
     analyzer = AIAnalyzer(_ai_settings(), session=session)
     with pytest.raises(ValueError, match="JSON"):
         analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
 
 
 def test_ai_http_error_raises() -> None:
@@ -456,19 +529,20 @@ def _truncated_response() -> _StubResponse:
     )
 
 
-def test_ai_retries_once_with_expanded_budget_on_truncated_response() -> None:
+def test_ai_retries_once_with_configured_budget_on_truncated_response() -> None:
     session = _StubSessionSeq(
         [
             _truncated_response(),
             _StubResponse(200, _ai_payload(pains=["call_to_book friction"], opportunities=[])),
         ]
     )
-    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    settings = _ai_settings(ai_max_tokens=1024)
+    analyzer = AIAnalyzer(settings, session=session)
     result = analyzer.analyze(_ai_context())
     assert len(session.calls) == 2
-    first_tokens = session.calls[0]["json"]["max_tokens"]
-    second_tokens = session.calls[1]["json"]["max_tokens"]
-    assert second_tokens > first_tokens
+    assert session.calls[0]["json"]["max_tokens"] == 1024
+    assert session.calls[1]["json"]["max_tokens"] == 1024
+    assert session.calls[1]["json"]["model"] == settings.ai_model
     assert result.confidence == Confidence.INFERRED
 
 
@@ -498,7 +572,7 @@ def test_ai_truncated_retry_honors_exhausted_budget() -> None:
     assert len(session.calls) == 1
 
 
-def test_ai_truncation_retry_uses_expanded_timeout() -> None:
+def test_ai_retry_uses_configured_timeout() -> None:
     session = _StubSessionSeq(
         [
             _truncated_response(),
@@ -508,8 +582,8 @@ def test_ai_truncation_retry_uses_expanded_timeout() -> None:
     settings = _ai_settings(ai_timeout=60)
     analyzer = AIAnalyzer(settings, session=session)
     analyzer.analyze(_ai_context())
-    assert session.calls[1]["timeout"] >= 1800
     assert session.calls[0]["timeout"] == 60
+    assert session.calls[1]["timeout"] == 60
 
 
 def test_analyze_business_forwards_budget(db, tmp_path, monkeypatch) -> None:
@@ -569,6 +643,64 @@ def test_ai_parses_fenced_json_content() -> None:
     assert len(result.pain_points) == 1
 
 
+def _ai_content_response(content: str) -> _StubResponse:
+    return _StubResponse(200, {"choices": [{"message": {"content": content}}]})
+
+
+def test_ai_parses_fenced_json_with_surrounding_prose() -> None:
+    inner = json.dumps(
+        {
+            "pain_points": ["Phone booking friction observed (call_to_book)"],
+            "opportunities": [],
+            "recommended_solution": "call_to_book automation",
+        }
+    )
+    content = f"Sure! Here is the analysis:\n```json\n{inner}\n```\nLet me know!"
+    session = _StubSession(_ai_content_response(content))
+    result = AIAnalyzer(_ai_settings(), session=session).analyze(_ai_context())
+    assert result.analysis_type == AnalysisType.AI
+    assert len(result.pain_points) == 1
+
+
+def test_ai_parses_raw_json_embedded_in_prose() -> None:
+    inner = json.dumps(
+        {
+            "pain_points": ["Phone booking friction observed (call_to_book)"],
+            "opportunities": [],
+            "recommended_solution": "call_to_book automation",
+        }
+    )
+    content = f"Here you go: {inner} - hope that helps!"
+    session = _StubSession(_ai_content_response(content))
+    result = AIAnalyzer(_ai_settings(), session=session).analyze(_ai_context())
+    assert result.analysis_type == AnalysisType.AI
+    assert len(result.pain_points) == 1
+
+
+def test_ai_extracts_object_after_unparseable_braces_in_prose() -> None:
+    inner = json.dumps(
+        {
+            "pain_points": ["Phone booking friction observed (call_to_book)"],
+            "opportunities": [],
+            "recommended_solution": "call_to_book automation",
+        }
+    )
+    content = f"The schema is {{pain_points, opportunities}} -> {inner}"
+    session = _StubSession(_ai_content_response(content))
+    result = AIAnalyzer(_ai_settings(), session=session).analyze(_ai_context())
+    assert result.analysis_type == AnalysisType.AI
+    assert len(result.pain_points) == 1
+
+
+def test_ai_fenced_but_invalid_json_still_fails_controlled() -> None:
+    bad = "```json\n{\"pain_points\": [}\n```"
+    session = _StubSessionSeq([_ai_content_response(bad), _ai_content_response(bad)])
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="not valid JSON"):
+        analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+
+
 def test_ai_cache_reuses_response_when_enabled(tmp_path) -> None:
     payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
     settings = _ai_settings(
@@ -602,3 +734,100 @@ def test_opportunities_config_loads() -> None:
     config = load_opportunities()
     assert config["rules"]
     assert all({"fact", "when", "opportunity"} <= set(r) for r in config["rules"])
+
+
+# --- AI failure modes (empty content, malformed JSON, timeout) ------------
+
+
+def _empty_content_response() -> _StubResponse:
+    return _StubResponse(
+        200,
+        {"choices": [{"message": {"content": ""}, "finish_reason": "length"}]},
+    )
+
+
+class _TimeoutSession:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls: list[dict] = []
+
+    def post(self, url: str, **kwargs: object) -> object:
+        self.calls.append(kwargs)  # type: ignore[arg-type]
+        raise self.error
+
+
+def test_ai_empty_content_is_recoverable_error_after_one_retry() -> None:
+    session = _StubSessionSeq([_empty_content_response(), _empty_content_response()])
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="empty content"):
+        analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+
+
+def test_ai_empty_content_retries_then_succeeds() -> None:
+    session = _StubSessionSeq(
+        [
+            _empty_content_response(),
+            _StubResponse(200, _ai_payload(pains=["call_to_book friction"], opportunities=[])),
+        ]
+    )
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    result = analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+    assert result.analysis_type == AnalysisType.AI
+
+
+def test_ai_malformed_json_is_recoverable_error_after_one_retry() -> None:
+    bad = _StubResponse(200, {"choices": [{"message": {"content": "nope {"}}]})
+    session = _StubSessionSeq([bad, bad])
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="not valid JSON"):
+        analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+
+
+def test_ai_malformed_envelope_is_recoverable_error_after_one_retry() -> None:
+    broken = _StubResponse(200, {"choices": []})
+    session = _StubSessionSeq([broken, broken])
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="attempt"):
+        analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+
+
+def test_ai_timeout_is_not_retried() -> None:
+    session = _TimeoutSession(TimeoutError("Read timed out. (read timeout=600)"))
+    analyzer = AIAnalyzer(_ai_settings(), session=session)
+    with pytest.raises(ValueError, match="AI request failed"):
+        analyzer.analyze(_ai_context())
+    assert len(session.calls) == 1
+    assert session.calls[0]["timeout"] == 600
+
+
+def test_ai_retry_never_expands_beyond_configured_limits() -> None:
+    session = _StubSessionSeq([_empty_content_response(), _empty_content_response()])
+    settings = _ai_settings(ai_max_tokens=1024, ai_timeout=600)
+    analyzer = AIAnalyzer(settings, session=session)
+    with pytest.raises(ValueError, match="attempt"):
+        analyzer.analyze(_ai_context())
+    assert len(session.calls) == 2
+    for call in session.calls:
+        assert call["json"]["max_tokens"] == 1024
+        assert call["json"]["model"] == settings.ai_model
+        assert call["timeout"] == 600
+
+
+def test_ai_disables_thinking_for_local_endpoint() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    settings = _ai_settings(ai_base_url="http://localhost:11434/v1")
+    AIAnalyzer(settings, session=session).analyze(_ai_context())
+    assert session.calls[0]["json"]["reasoning_effort"] == "none"
+
+
+def test_ai_does_not_send_thinking_field_to_cloud_endpoint() -> None:
+    payload = _ai_payload(pains=["call_to_book friction"], opportunities=[])
+    session = _StubSession(_StubResponse(200, payload))
+    settings = _ai_settings(ai_base_url="https://api.openai.com/v1")
+    AIAnalyzer(settings, session=session).analyze(_ai_context())
+    assert "reasoning_effort" not in session.calls[0]["json"]

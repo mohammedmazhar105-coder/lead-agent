@@ -96,7 +96,7 @@ class Settings:
     ai_base_url: str = "https://api.openai.com/v1"
     ai_api_key: str = ""
     ai_model: str = "gpt-4o-mini"
-    ai_max_tokens: int = 1500
+    ai_max_tokens: int = 1024
     ai_max_calls: int = 10
     # AI generation is not a quick HTTP fetch: local models can take minutes,
     # so AI requests get their own generous timeout instead of http_timeout.
@@ -134,7 +134,7 @@ class Settings:
             ai_base_url=_get_str(env, "LEAD_AGENT_AI_BASE_URL", "https://api.openai.com/v1"),
             ai_api_key=_get_str(env, "LEAD_AGENT_AI_API_KEY", ""),
             ai_model=_get_str(env, "LEAD_AGENT_AI_MODEL", "gpt-4o-mini"),
-            ai_max_tokens=_get_int(env, "LEAD_AGENT_AI_MAX_TOKENS", 1500),
+            ai_max_tokens=_get_int(env, "LEAD_AGENT_AI_MAX_TOKENS", 1024),
             ai_max_calls=_get_int(env, "LEAD_AGENT_AI_MAX_CALLS", 10),
             ai_timeout=_get_int(env, "LEAD_AGENT_AI_TIMEOUT", 600),
             ai_cache_enabled=_get_bool(env, "LEAD_AGENT_AI_CACHE_ENABLED", False),

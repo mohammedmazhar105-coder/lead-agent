@@ -254,6 +254,32 @@ def test_cli_analyze_continues_on_ai_failure(settings, capsys, monkeypatch) -> N
     assert f"business_id={failing.id} " not in captured.out
 
 
+def test_cli_analyze_records_ai_failure_and_continues(
+    settings, capsys, monkeypatch
+) -> None:
+    import app.cli.main as cli_main
+
+    repo = _open_repo(settings)
+    failing, _ = repo.upsert_business(Business(name="Broken AI", city="A", country="US"))
+    healthy, _ = repo.upsert_business(Business(name="Healthy", city="B", country="US"))
+    ai_error = (
+        "AI analysis failed after 2 attempt(s): "
+        "empty content (HTTP 200 but no usable output)"
+    )
+
+    def fake_analyze(repository, business_id, _settings, *, use_ai=False, budget=None):
+        if business_id == failing.id:
+            raise ValueError(ai_error)
+        return _rule_opportunity(business_id)
+
+    monkeypatch.setattr(cli_main, "analyze_business", fake_analyze)
+    code = main(["analyze", "--all", "--ai"], settings=settings)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert f"business_id={failing.id} analyze_failed error={ai_error}" in captured.err
+    assert f"business_id={healthy.id} type=" in captured.out
+
+
 def test_cmd_analyze_shares_budget_across_businesses(settings, capsys, monkeypatch) -> None:
     import app.cli.main as cli_main
 

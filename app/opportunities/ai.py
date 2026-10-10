@@ -26,24 +26,36 @@ logger = get_logger(__name__)
 
 _SYSTEM_PROMPT = (
     "You are a B2B automation consultant. Analyze a lead using ONLY the "
-    "provided evidence. Every claim must cite a signal key from the evidence "
-    "list in parentheses, e.g. '(call_to_book)'. Never invent facts, tools, "
-    "numbers or events not present in the evidence. Respond with JSON: "
-    '{"pain_points": [...], "opportunities": [...], "recommended_solution": "..."}'
+    "provided evidence. Every pain_point and every opportunity MUST end with "
+    "exactly one citation in parentheses containing a signal key copied "
+    "verbatim from the 'Allowed signal keys' list. Never invent facts, tools, "
+    "numbers, events or signal keys; a claim whose citation is missing or not "
+    "in the allowed list is discarded.\n"
+    "\n"
+    "Worked example:\n"
+    "Allowed signal keys: call_to_book\n"
+    "Evidence:\n"
+    "- call_to_book [VERIFIED]: Please call us to book an appointment\n"
+    'Output: {"pain_points": ["Customers must phone in to book, adding '
+    'friction (call_to_book)"], "opportunities": ["Add online booking to '
+    'capture after-hours demand (call_to_book)"], "recommended_solution": '
+    '"Automate booking with an online scheduler (call_to_book)"}\n'
+    "\n"
+    'Respond with JSON only, matching this shape: {"pain_points": '
+    '["... (signal_key)"], "opportunities": ["... (signal_key)"], '
+    '"recommended_solution": "... (signal_key)"}'
 )
 
-_FENCE_RE = re.compile(r"\A```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```\s*\Z", re.DOTALL)
+_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```", re.DOTALL)
+
+_JSON_DECODER = json.JSONDecoder()
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 
-# Reasoning models (e.g. Ollama qwen3) spend output tokens on a reasoning
-# trace before the final answer; the default cap can be exhausted before any
-# content is produced. This floor guarantees the retry has room for both.
-_MIN_RETRY_MAX_TOKENS = 4096
-
-# The expanded retry also requires more wall-clock time than normal requests;
-# give it its own floor so local reasoning models can finish on slow hardware.
-_MIN_RETRY_TIMEOUT = 1800
+# At most one retry for unusable output (empty content or malformed JSON).
+# Timeouts and HTTP errors are never retried: they are configuration or
+# resource problems that a second identical call would not fix.
+_MAX_ATTEMPTS = 2
 
 
 class AiCallBudget:
@@ -73,21 +85,65 @@ def _is_local_endpoint(base_url: str) -> bool:
     return host in _LOCAL_HOSTS or host.endswith(".local")
 
 
+def _loads_json_object(text: str) -> dict[str, Any] | None:
+    """Return the dict when ``text`` is exactly one JSON object, else None."""
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _scan_json_object(text: str) -> dict[str, Any] | None:
+    """Return the first balanced JSON object embedded anywhere in ``text``."""
+    index = text.find("{")
+    while index != -1:
+        try:
+            parsed, _ = _JSON_DECODER.raw_decode(text[index:])
+        except ValueError:
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+        index = text.find("{", index + 1)
+    return None
+
+
 def _parse_ai_json(content: object) -> dict[str, Any]:
-    """Parse model output as JSON, tolerating markdown code fences."""
+    """Parse model output as JSON, tolerating markdown fences and extra prose.
+
+    Local models may wrap the object in a ```json fence and surround it with
+    explanatory text, so we try the fenced block, then the whole response, then
+    the first balanced JSON object embedded anywhere in the text. Non-object or
+    unparseable output raises a controlled :class:`ValueError`.
+    """
     if not isinstance(content, str):
         raise ValueError("AI response was not valid JSON: missing content")
     text = content.strip()
-    match = _FENCE_RE.match(text)
+
+    match = _FENCE_RE.search(text)
     if match:
-        text = match.group(1).strip()
-    try:
-        parsed = json.loads(text)
-    except ValueError as exc:
-        raise ValueError(f"AI response was not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise ValueError("AI response was not valid JSON: unexpected field types")
-    return parsed
+        fenced = _loads_json_object(match.group(1).strip())
+        if fenced is not None:
+            return fenced
+
+    whole = _loads_json_object(text)
+    if whole is not None:
+        return whole
+
+    scanned = _scan_json_object(text)
+    if scanned is not None:
+        return scanned
+
+    detail = "no JSON object found"
+    if text:
+        try:
+            json.loads(text)
+        except ValueError as exc:
+            detail = str(exc)
+    raise ValueError(f"AI response was not valid JSON: {detail}")
 
 
 class AIAnalyzer:
@@ -114,7 +170,7 @@ class AIAnalyzer:
 
         choice = select_package(context.score, len(context.locations), context.packages_config)
         prompt = self._evidence_prompt(context)
-        payload = {
+        payload: dict[str, Any] = {
             "model": settings.ai_model,
             "temperature": 0,
             "max_tokens": settings.ai_max_tokens,
@@ -123,6 +179,12 @@ class AIAnalyzer:
                 {"role": "user", "content": prompt},
             ],
         }
+        # Local OpenAI-compatible servers (Ollama) can disable the reasoning
+        # trace of thinking models; without this, qwen3-class models exhaust
+        # max_tokens on reasoning and return HTTP 200 with empty content.
+        # Cloud endpoints reject unknown reasoning fields, so gate on local.
+        if _is_local_endpoint(settings.ai_base_url):
+            payload["reasoning_effort"] = "none"
         headers = {"Content-Type": "application/json"}
         if settings.ai_api_key:
             headers["Authorization"] = f"Bearer {settings.ai_api_key}"
@@ -132,9 +194,10 @@ class AIAnalyzer:
         if cache_path is not None:
             content = self._cache_read(cache_path)
         fetched = content is None
-        if fetched:
-            max_tokens = settings.ai_max_tokens
-            timeout = settings.ai_timeout
+        parsed: dict[str, Any] | None = None
+        if not fetched:
+            parsed = _parse_ai_json(content)
+        else:
             attempts = 0
             while True:
                 if budget is not None:
@@ -142,34 +205,48 @@ class AIAnalyzer:
                 try:
                     response = self.session.post(
                         f"{settings.ai_base_url.rstrip('/')}/chat/completions",
-                        json={**payload, "max_tokens": max_tokens},
+                        json=payload,
                         headers=headers,
-                        timeout=timeout,
+                        timeout=settings.ai_timeout,
                     )
                 except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
                     raise ValueError(f"AI request failed: {exc}") from exc
                 if response.status_code != 200:
-                    raise ValueError(f"AI request failed with status {response.status_code}")
+                    raise ValueError(
+                        f"AI request failed with status {response.status_code}"
+                    )
 
+                attempts += 1
+                reason = ""
                 try:
                     data = response.json()
                     content = data["choices"][0]["message"]["content"]
-                    finish_reason = data["choices"][0].get("finish_reason")
                 except (ValueError, KeyError, IndexError, TypeError) as exc:
-                    raise ValueError(f"AI response was not valid JSON: {exc}") from exc
-                attempts += 1
-                if content and finish_reason != "length":
+                    content = ""
+                    reason = f"malformed response envelope ({exc})"
+                if not reason:
+                    if not isinstance(content, str) or not content.strip():
+                        reason = "empty content (HTTP 200 but no usable output)"
+                    else:
+                        try:
+                            parsed = _parse_ai_json(content)
+                        except ValueError as exc:
+                            reason = str(exc)
+                            parsed = None
+                if parsed is not None:
                     break
-                # Reasoning models can spend the whole token budget on their
-                # reasoning trace, leaving no output content. Retry once with
-                # an expanded budget so the final answer fits.
-                if attempts >= 2:
-                    break
-                max_tokens = max(settings.ai_max_tokens * 2, _MIN_RETRY_MAX_TOKENS)
-                timeout = max(settings.ai_timeout, _MIN_RETRY_TIMEOUT)
-        parsed = _parse_ai_json(content)
-        if fetched and cache_path is not None:
-            self._cache_write(cache_path, content or "")
+                if attempts >= _MAX_ATTEMPTS:
+                    raise ValueError(
+                        f"AI analysis failed after {attempts} attempt(s): {reason}"
+                    )
+                logger.warning(
+                    "ai.unusable_output attempt=%s/%s reason=%s retrying",
+                    attempts,
+                    _MAX_ATTEMPTS,
+                    reason,
+                )
+        if fetched and cache_path is not None and isinstance(content, str):
+            self._cache_write(cache_path, content)
 
         raw_pains = parsed.get("pain_points", [])
         raw_opportunities = parsed.get("opportunities", [])
@@ -257,11 +334,15 @@ class AIAnalyzer:
 
     @staticmethod
     def _evidence_prompt(context: AnalysisContext) -> str:
+        keys = [signal.key for signal in context.signals]
+        allowed = ", ".join(keys) if keys else "(none - return empty lists)"
         lines = [
             f"Business: {context.business.name}",
             f"Category: {context.business.category or 'unknown'}",
             f"Location count: {len(context.locations)}",
             f"Score: {context.score.total} ({str(context.score.classification)})",
+            f"Allowed signal keys (cite exactly one per claim, copied verbatim): {allowed}",
+            "Every pain_point and every opportunity must end with (signal_key).",
             "Evidence (signal key, confidence, text):",
         ]
         for signal in context.signals:

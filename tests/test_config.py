@@ -65,6 +65,13 @@ def test_settings_ai_timeout_defaults_to_generous_value() -> None:
     assert settings.ai_timeout >= 60
 
 
+def test_settings_ai_defaults_are_bounded() -> None:
+    settings = Settings.from_env(env={})
+    assert settings.ai_timeout == 600
+    assert settings.ai_max_tokens == 1024
+    assert settings.ai_max_calls == 10
+
+
 def test_settings_read_ai_cache_env() -> None:
     settings = Settings.from_env(env={"LEAD_AGENT_AI_CACHE_ENABLED": "true"})
     assert settings.ai_cache_enabled is True
