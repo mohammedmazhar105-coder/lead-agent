@@ -182,7 +182,11 @@ def _ctx(
 
 
 def _signal(
-    key: str, category: SignalCategory, confidence: Confidence, evidence: str = ""
+    key: str,
+    category: SignalCategory,
+    confidence: Confidence,
+    evidence: str = "",
+    source_type: str = "website",
 ) -> Signal:
     return Signal(
         business_id=1,
@@ -192,6 +196,7 @@ def _signal(
         evidence=evidence or f"{key} evidence",
         confidence=confidence,
         source_url="https://example.com/",
+        source_type=source_type,
     )
 
 
@@ -220,6 +225,40 @@ def test_analyze_rules_opportunities_from_facts() -> None:
     assert "Add online booking" in joined
     assert "route website enquiries" in joined
     assert result.ungrounded_claims == ()
+
+
+def test_analyze_rules_absent_claim_requires_observed_evidence() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    result = analyze_rules(_ctx(business, _score(20), []))
+    joined = " | ".join(result.opportunities)
+    assert "Add online booking" not in joined
+
+
+def test_analyze_rules_absent_claim_fires_when_researched() -> None:
+    business = Business(id=1, name="Glow", category="med spa", country="US")
+    signals = [_signal("review_pain", SignalCategory.OPERATIONAL, Confidence.VERIFIED)]
+    result = analyze_rules(_ctx(business, _score(50), signals))
+    joined = " | ".join(result.opportunities)
+    assert "Add online booking" in joined
+
+
+def test_analyze_rules_discovery_metadata_does_not_enable_absent_claim() -> None:
+    business = Business(id=1, name="Chain", category="spa", country="US")
+    locations = [
+        Location(name="A", city="Dallas", country="US"),
+        Location(name="B", city="Austin", country="US"),
+    ]
+    metadata = _signal(
+        "multiple_locations",
+        SignalCategory.SCALE,
+        Confidence.VERIFIED,
+        "2 locations recorded from discovery",
+        source_type="discovery",
+    )
+    result = analyze_rules(_ctx(business, _score(30), [metadata], locations))
+    joined = " | ".join(result.opportunities)
+    assert "Add online booking" not in joined
+    assert any("multi-location" in o for o in result.opportunities)
 
 
 def test_analyze_rules_selects_package_and_values() -> None:

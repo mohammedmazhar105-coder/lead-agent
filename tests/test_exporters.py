@@ -105,6 +105,42 @@ def test_build_lead_rows_combines_score_and_opportunity(db) -> None:
     assert row["opportunities"] == 1
 
 
+def test_build_lead_rows_counts_distinct_signals(db) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(name="Glow", country="US", category="med spa")
+    )
+    for url in [
+        "https://glow.example/",
+        "https://glow.example/about",
+        "https://glow.example/services",
+    ]:
+        repo.add_signal(
+            Signal(
+                business_id=business.id,
+                category=SignalCategory.SCALE,
+                key="contact_form",
+                value="present",
+                evidence="Contact Us",
+                confidence=Confidence.INFERRED,
+                source_url=url,
+            )
+        )
+    repo.add_signal(
+        Signal(
+            business_id=business.id,
+            category=SignalCategory.BUYING,
+            key="hiring",
+            value="present",
+            evidence="Careers",
+            confidence=Confidence.VERIFIED,
+            source_url="https://glow.example/",
+        )
+    )
+    rows = build_lead_rows(repo)
+    assert rows[0]["signals"] == 2
+
+
 def test_build_lead_rows_without_score(db) -> None:
     repo = Repository(db)
     repo.upsert_business(Business(name="NoScore", city="Leeds", country="UK"))

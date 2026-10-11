@@ -59,6 +59,13 @@ def analyze_rules(context: AnalysisContext) -> Opportunity:
         pain_points.append(f"{label}: {signal.evidence}" if signal.evidence else label)
         cited.append(signal.confidence)
 
+    # An "absent" claim asserts a negative, so it needs evidence that the
+    # business website was actually inspected and yielded data. Discovery
+    # metadata signals (source_type "discovery", e.g. multiple locations from
+    # OSM) are recorded without any page fetch, so they do not qualify. With no
+    # website-sourced evidence, absence is unknown rather than confirmed.
+    researched = any(signal.source_type == "website" for signal in context.signals)
+
     opportunities: list[str] = []
     for rule in load_opportunities().get("rules", []):
         fact_name = str(rule["fact"])
@@ -68,7 +75,7 @@ def analyze_rules(context: AnalysisContext) -> Opportunity:
         if when == "present" and present:
             opportunities.append(str(rule["opportunity"]))
             cited.append(fact.confidence)  # type: ignore[union-attr]
-        elif when == "absent" and not present:
+        elif when == "absent" and not present and researched:
             opportunities.append(str(rule["opportunity"]))
         elif when not in ("present", "absent"):
             raise ValueError(f"unknown opportunity condition: {when}")

@@ -24,6 +24,7 @@
       { "fact": "multiple_locations", "label": "Multiple locations", "points": 10 },
       { "fact": "staff_visible", "label": "Publicly visible staff/practitioners", "points": 5 },
       { "fact": "online_booking", "label": "Online booking in use", "points": 4 },
+      { "fact": "appointment_based", "label": "Appointment-based business", "points": 4 },
       { "fact": "hours_detail", "label": "Detailed opening hours", "points": 3 },
       { "fact": "services_rich", "label": "Large service menu", "points": 3 }
     ],

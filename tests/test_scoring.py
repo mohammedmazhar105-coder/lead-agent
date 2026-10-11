@@ -110,6 +110,33 @@ def test_build_facts_from_signals() -> None:
     assert facts["online_booking"].confidence == Confidence.INFERRED
 
 
+def test_build_facts_appointment_based_from_signal() -> None:
+    business = Business(name="A")
+    signals = [
+        Signal(
+            business_id=1,
+            category=SignalCategory.SCALE,
+            key="appointment_based",
+            value="appointment_based",
+            evidence="Book Appointment",
+            confidence=Confidence.VERIFIED,
+            source_url="https://a.example/",
+        )
+    ]
+    facts = build_facts(business, [], signals, categories_config=_categories())
+    assert facts["appointment_based"].value
+    assert facts["appointment_based"].confidence == Confidence.VERIFIED
+
+
+def test_appointment_based_signal_contributes_to_score() -> None:
+    config = load_scoring()
+    facts = {"appointment_based": Fact(True, Confidence.VERIFIED, "Book Appointment")}
+    score = compute_score(facts, config, business_id=1)
+    contribution = next(c for c in score.contributions if c.key == "appointment_based")
+    assert contribution.points == 4.0
+    assert score.complexity == 4
+
+
 def test_build_facts_multiple_locations_from_locations() -> None:
     business = Business(name="Chain")
     locations = [

@@ -42,6 +42,7 @@ def build_lead_rows(repository: Repository, limit: int | None = None) -> list[di
         assert business.id is not None
         score = repository.latest_score(business.id)
         opportunity = repository.opportunity_for(business.id)
+        signals = repository.signals_for(business.id)
         rows.append(
             {
                 "id": business.id,
@@ -60,7 +61,7 @@ def build_lead_rows(repository: Repository, limit: int | None = None) -> list[di
                 "complexity": score.complexity if score else "",
                 "automation": score.automation if score else "",
                 "buying": score.buying if score else "",
-                "signals": len(repository.signals_for(business.id)),
+                "signals": len({signal.key for signal in signals}),
                 "locations": len(repository.locations_for(business.id)),
                 "sources": len(repository.sources_for(business.id)),
                 "package": opportunity.recommended_package if opportunity else "",
