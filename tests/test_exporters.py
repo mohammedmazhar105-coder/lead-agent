@@ -234,6 +234,37 @@ def test_export_csv_serializes_score_stale_lowercase(db, tmp_path) -> None:
     assert data[0]["score_stale"] == "false"
 
 
+def test_export_csv_writes_exactly_one_row_per_input(tmp_path) -> None:
+    single_path = export_csv(
+        [{"id": 1, "name": "Glow", "score_stale": False}], tmp_path / "single.csv"
+    )
+    with single_path.open(newline="", encoding="utf-8") as handle:
+        single_data = list(csv.DictReader(handle))
+    assert len(single_data) == 1
+
+    many = [{"id": i, "name": f"Co {i}", "score_stale": False} for i in range(1, 6)]
+    many_path = export_csv(many, tmp_path / "many.csv")
+    with many_path.open(newline="", encoding="utf-8") as handle:
+        many_data = list(csv.DictReader(handle))
+    assert len(many_data) == len(many) == 5
+
+
+def test_export_csv_serializes_score_stale_true_and_none(tmp_path) -> None:
+    path = export_csv(
+        [
+            {"id": 1, "name": "Fresh", "score_stale": False},
+            {"id": 2, "name": "Stale", "score_stale": True},
+            {"id": 3, "name": "Unscored", "score_stale": None},
+        ],
+        tmp_path / "leads.csv",
+    )
+    with path.open(newline="", encoding="utf-8") as handle:
+        data = {row["name"]: row for row in csv.DictReader(handle)}
+    assert data["Fresh"]["score_stale"] == "false"
+    assert data["Stale"]["score_stale"] == "true"
+    assert data["Unscored"]["score_stale"] == ""
+
+
 def test_build_lead_rows_empty_db(db) -> None:
     repo = Repository(db)
     assert build_lead_rows(repo) == []
