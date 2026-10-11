@@ -79,5 +79,30 @@
   "region_to_osm_area": {
     "US": ["Texas", "California", "New York", "Florida", "Illinois"],
     "UK": ["England", "Scotland", "Wales", "Northern Ireland"]
+  },
+  "business_classification": {
+    "retail_shop_values": [
+      "cosmetics",
+      "chemist",
+      "perfumery",
+      "perfume",
+      "department store",
+      "variety store",
+      "supermarket",
+      "mall",
+      "kiosk"
+    ],
+    "service_shop_values": [
+      "beauty",
+      "hairdresser",
+      "barber",
+      "massage",
+      "nail salon",
+      "tanning salon",
+      "tattoo",
+      "body piercing"
+    ],
+    "service_amenity_values": ["spa", "beauty"],
+    "service_leisure_values": ["sauna"]
   }
 }

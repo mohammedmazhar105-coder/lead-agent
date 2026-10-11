@@ -351,6 +351,234 @@ def test_research_service_reports_fetch_failures(db, tmp_path) -> None:
     assert result.fetch_failures == 1
 
 
+def test_research_service_records_success_outcome(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.fetcher import FetchedPage
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Glow",
+            website="https://glow.example/",
+            city="Austin",
+            country="US",
+            category="med spa",
+        )
+    )
+
+    class StubFetcher:
+        def fetch_site_outcome(self, url: str):
+            from app.research.fetcher import FetchOutcome
+
+            return FetchOutcome(
+                pages=[
+                    FetchedPage(
+                        url=url,
+                        status=200,
+                        text="Book online with our booking system.",
+                        html="<html></html>",
+                        fetched_at="2026-10-07T00:00:00+00:00",
+                    )
+                ],
+                failures=[],
+            )
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=StubFetcher(),  # type: ignore[arg-type]
+    )
+    assert result.outcome == "success"
+    assert result.reason == ""
+    outcomes = repo.research_outcomes_for(business.id)
+    assert len(outcomes) == 1
+    assert outcomes[0].outcome == "success"
+    assert outcomes[0].pages_fetched == 1
+    assert outcomes[0].source_url == "https://glow.example/"
+
+
+def test_research_service_records_failure_outcome(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.fetcher import FetchOutcome
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Down Site",
+            website="https://down.example/",
+            city="Austin",
+            country="US",
+            category="spa",
+        )
+    )
+
+    class FailingFetcher:
+        def fetch_site_outcome(self, url: str) -> FetchOutcome:
+            return FetchOutcome(pages=[], failures=[(url, "HTTP 503")])
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=FailingFetcher(),  # type: ignore[arg-type]
+    )
+    assert result.outcome == "failure"
+    outcomes = repo.research_outcomes_for(business.id)
+    assert len(outcomes) == 1
+    assert outcomes[0].outcome == "failure"
+    assert "HTTP 503" in outcomes[0].reason
+    assert outcomes[0].pages_fetched == 0
+
+
+def test_research_service_records_skipped_outcome(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="NoSite", city="Austin", country="US"))
+    research_business(repo, business.id, Settings(cache_dir=str(tmp_path / "c")))
+    outcomes = repo.research_outcomes_for(business.id)
+    assert [o.outcome for o in outcomes] == ["skipped_no_website"]
+    assert outcomes[0].reason == "no website"
+
+
+def test_research_service_records_no_extractable_text_outcome(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.fetcher import FetchedPage
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Spa SPA",
+            website="https://js-only.example/",
+            city="Austin",
+            country="US",
+            category="med spa",
+        )
+    )
+
+    class EmptyTextFetcher:
+        def fetch_site_outcome(self, url: str):
+            from app.research.fetcher import FetchOutcome
+
+            return FetchOutcome(
+                pages=[
+                    FetchedPage(
+                        url=url,
+                        status=200,
+                        text="   \n  ",
+                        html="<html><body></body></html>",
+                        fetched_at="2026-10-07T00:00:00+00:00",
+                    )
+                ],
+                failures=[],
+            )
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=EmptyTextFetcher(),  # type: ignore[arg-type]
+    )
+    # An HTTP success with no readable text is not a full research success.
+    assert result.outcome == "no_extractable_text"
+    assert result.pages_fetched == 1
+    assert "no extractable text" in result.reason
+    outcomes = repo.research_outcomes_for(business.id)
+    assert outcomes[0].outcome == "no_extractable_text"
+    website_sources = [
+        s for s in repo.sources_for(business.id) if s.source_type == "website"
+    ]
+    assert any("no extractable text" in s.summary for s in website_sources)
+
+
+def test_research_service_records_failure_on_unexpected_error(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Boom",
+            website="https://boom.example/",
+            city="Austin",
+            country="US",
+            category="spa",
+        )
+    )
+
+    class ExplodingFetcher:
+        def fetch_site_outcome(self, url: str):
+            raise RuntimeError("unexpected boom")
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=ExplodingFetcher(),  # type: ignore[arg-type]
+    )
+    # An unexpected error must never abort the batch or vanish: it is recorded
+    # as a failure outcome and reported in the result.
+    assert result.outcome == "failure"
+    assert "boom" in result.reason
+    outcomes = repo.research_outcomes_for(business.id)
+    assert len(outcomes) == 1
+    assert outcomes[0].outcome == "failure"
+    assert "boom" in outcomes[0].reason
+
+
+def test_research_service_strips_credentials_from_stored_url(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.research.fetcher import FetchedPage
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = repo.upsert_business(
+        Business(
+            name="Glow",
+            website="https://user:secret@glow.example/",
+            city="Austin",
+            country="US",
+            category="med spa",
+        )
+    )
+
+    class StubFetcher:
+        def fetch_site_outcome(self, url: str):
+            from app.research.fetcher import FetchOutcome
+
+            return FetchOutcome(
+                pages=[
+                    FetchedPage(
+                        url="https://glow.example/",
+                        status=200,
+                        text="Book online with our booking system.",
+                        html="<html></html>",
+                        fetched_at="2026-10-07T00:00:00+00:00",
+                    )
+                ],
+                failures=[],
+            )
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=StubFetcher(),  # type: ignore[arg-type]
+    )
+    assert result.outcome == "success"
+    outcomes = repo.research_outcomes_for(business.id)
+    assert outcomes[0].source_url == "https://glow.example/"
+    sources = [s for s in repo.sources_for(business.id) if s.source_type == "website"]
+    assert sources
+    assert all("secret" not in s.source_url for s in sources)
+    assert all(s.source_url == "https://glow.example/" for s in sources)
+
+
 def test_weak_boilerplate_rules_are_inferred() -> None:
     rules = {str(r["key"]): r for r in load_signal_rules()}
     for key in ("contact_form", "lead_capture", "faq_burden", "hours_detail"):

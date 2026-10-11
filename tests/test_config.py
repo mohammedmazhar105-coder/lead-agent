@@ -12,6 +12,7 @@ EXPECTED_TABLES = {
     "signals",
     "lead_scores",
     "opportunities",
+    "research_outcomes",
 }
 
 
@@ -70,6 +71,29 @@ def test_settings_ai_defaults_are_bounded() -> None:
     assert settings.ai_timeout == 600
     assert settings.ai_max_tokens == 1024
     assert settings.ai_max_calls == 10
+
+
+def test_settings_ai_defaults_to_local_ollama() -> None:
+    settings = Settings.from_env(env={})
+    assert settings.ai_base_url.startswith("http://localhost:11434")
+    assert "openai.com" not in settings.ai_base_url
+    assert settings.ai_model == "ibm/granite4.2:8b"
+    assert settings.ai_small_model
+
+
+def test_settings_read_ai_small_model_env() -> None:
+    settings = Settings.from_env(env={"LEAD_AGENT_AI_SMALL_MODEL": "llama3.2:3b"})
+    assert settings.ai_small_model == "llama3.2:3b"
+
+
+def test_settings_response_size_cap_defaults() -> None:
+    settings = Settings.from_env(env={})
+    assert settings.max_response_bytes > 0
+
+
+def test_settings_read_response_size_cap_env() -> None:
+    settings = Settings.from_env(env={"LEAD_AGENT_MAX_RESPONSE_BYTES": "12345"})
+    assert settings.max_response_bytes == 12345
 
 
 def test_settings_read_ai_cache_env() -> None:
@@ -175,4 +199,5 @@ def test_expected_tables_listed() -> None:
         "signals",
         "lead_scores",
         "opportunities",
+        "research_outcomes",
     }

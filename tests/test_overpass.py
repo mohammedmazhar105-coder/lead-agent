@@ -4,6 +4,13 @@ import pytest
 
 from app.config.defaults import load_categories
 from app.discovery.base import DiscoveryRequest
+from app.discovery.classification import (
+    RETAIL,
+    SERVICE,
+    UNKNOWN,
+    classify_osm_tags,
+    is_retail,
+)
 from app.discovery.overpass import (
     OverpassProvider,
     build_overpass_query,
@@ -204,6 +211,94 @@ def test_parse_overpass_respects_limit() -> None:
     }
     result = parse_overpass(payload, DiscoveryRequest(country="US", limit=5))
     assert len(result) == 5
+
+
+def test_classify_osm_tags_distinguishes_retail_service_unknown() -> None:
+    config = load_categories()
+    # Retail-only shops matched by a broad "beauty salon" query.
+    assert classify_osm_tags({"shop": "cosmetics"}, config) == RETAIL
+    assert classify_osm_tags({"shop": "perfumery"}, config) == RETAIL
+    # Personal-care service businesses, including legitimate salons/spas.
+    assert classify_osm_tags({"shop": "beauty"}, config) == SERVICE
+    assert classify_osm_tags({"shop": "hairdresser"}, config) == SERVICE
+    assert classify_osm_tags({"amenity": "spa"}, config) == SERVICE
+    # A service signal wins even when a retail tag is also present.
+    assert classify_osm_tags({"shop": "cosmetics", "amenity": "spa"}, config) == SERVICE
+    # Incomplete tags are never classified as retail.
+    assert classify_osm_tags({}, config) == UNKNOWN
+    assert classify_osm_tags({"name": "Mystery"}, config) == UNKNOWN
+    assert is_retail({"shop": "cosmetics"}, config) is True
+    assert is_retail({"shop": "beauty"}, config) is False
+
+
+def test_parse_overpass_excludes_retail_but_keeps_salons() -> None:
+    payload = {
+        "elements": [
+            {
+                "type": "node",
+                "id": 1,
+                "lat": 30.2,
+                "lon": -97.7,
+                "tags": {"name": "Ulta Beauty", "shop": "cosmetics"},
+            },
+            {
+                "type": "node",
+                "id": 2,
+                "lat": 30.21,
+                "lon": -97.71,
+                "tags": {"name": "Bath & Body Works", "shop": "cosmetics"},
+            },
+            {
+                "type": "node",
+                "id": 3,
+                "lat": 30.22,
+                "lon": -97.72,
+                "tags": {"name": "Lush", "shop": "cosmetics"},
+            },
+            {
+                "type": "node",
+                "id": 4,
+                "lat": 30.23,
+                "lon": -97.73,
+                "tags": {"name": "Glow Beauty Salon", "shop": "beauty"},
+            },
+            {
+                "type": "node",
+                "id": 5,
+                "lat": 30.24,
+                "lon": -97.74,
+                # Incomplete tags: must be kept, not excluded.
+                "tags": {"name": "Mystery Beauty Bar"},
+            },
+        ]
+    }
+    request = DiscoveryRequest(country="US", city="Austin", category="beauty salon")
+    result = parse_overpass(payload, request=request)
+    names = {b.name for b in result}
+    assert names == {"Glow Beauty Salon", "Mystery Beauty Bar"}
+
+
+def test_parse_overpass_records_category_and_tag_provenance() -> None:
+    payload = {
+        "elements": [
+            {
+                "type": "node",
+                "id": 1,
+                "lat": 30.2,
+                "lon": -97.7,
+                "tags": {"name": "Glow Beauty Salon", "shop": "beauty"},
+            }
+        ]
+    }
+    request = DiscoveryRequest(country="US", city="Austin", category="beauty salon")
+    result = parse_overpass(payload, request=request)
+    assert len(result) == 1
+    business = result[0]
+    # Requested search category is preserved separately from the actual tags.
+    assert business.category == "beauty salon"
+    assert business.query_category == "beauty salon"
+    assert ("shop", "beauty") in business.tags
+
 
 
 def test_resolve_area_uses_city_then_region() -> None:

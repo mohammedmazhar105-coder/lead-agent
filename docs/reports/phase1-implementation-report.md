@@ -127,12 +127,16 @@ multipliers, bands and signal→fact mappings live in
 
 ## 9. AI integration (optional)
 
-`AIAnalyzer` posts to any OpenAI-compatible `/chat/completions`
-(`LEAD_AGENT_AI_BASE_URL` — OpenAI, OpenRouter, local Ollama). Typed errors:
-disabled without both flag + env, missing key, non-2xx status, invalid JSON.
-Response schema-validated, claims grounded, confidence forced to ≤ `INFERRED`,
-`LEAD_AGENT_AI_MAX_CALLS` caps cost per invocation. **Never enabled by
-default.**
+`AIAnalyzer` posts to any OpenAI-compatible `/chat/completions`. It is
+**local-first**: the default `LEAD_AGENT_AI_BASE_URL` is a local Ollama server
+(`http://localhost:11434/v1`) with model `ibm/granite4.2:8b`, so no API key is
+needed and no data leaves the machine; `analyze --ai --small` uses
+`LEAD_AGENT_AI_SMALL_MODEL` (default `llama3.2:3b`). Point the base URL at a
+remote endpoint (OpenAI, OpenRouter) to change backends — remote endpoints then
+require a key. Typed errors: disabled without both flag + env, missing key,
+non-2xx status, invalid JSON. Response schema-validated, claims grounded,
+confidence forced to ≤ `INFERRED`, `LEAD_AGENT_AI_MAX_CALLS` caps cost per
+invocation. **Never enabled by default.**
 
 ## 10. Export & CLI
 

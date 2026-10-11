@@ -29,6 +29,7 @@ from app.models import (
     LeadScore,
     Location,
     Opportunity,
+    ResearchOutcome,
     ScoreContribution,
     Signal,
     SignalCategory,
@@ -452,6 +453,48 @@ class Repository:
         row = self.connection.execute(sql, params).fetchone()
         return _row_to_opportunity(row) if row else None
 
+    # --- research outcomes ----------------------------------------------
+
+    def save_research_outcome(self, outcome: ResearchOutcome) -> ResearchOutcome:
+        """Persist one research attempt, including failures and skips."""
+        created_at = outcome.created_at or utc_now()
+        cursor = self.connection.execute(
+            """
+            INSERT INTO research_outcomes (
+                business_id, source_url, outcome, pages_fetched,
+                signals_added, reason, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                outcome.business_id,
+                outcome.source_url,
+                outcome.outcome,
+                outcome.pages_fetched,
+                outcome.signals_added,
+                outcome.reason,
+                created_at,
+            ),
+        )
+        self.connection.commit()
+        assert cursor.lastrowid is not None
+        return ResearchOutcome(
+            id=int(cursor.lastrowid),
+            business_id=outcome.business_id,
+            source_url=outcome.source_url,
+            outcome=outcome.outcome,
+            pages_fetched=outcome.pages_fetched,
+            signals_added=outcome.signals_added,
+            reason=outcome.reason,
+            created_at=created_at,
+        )
+
+    def research_outcomes_for(self, business_id: int) -> list[ResearchOutcome]:
+        rows = self.connection.execute(
+            "SELECT * FROM research_outcomes WHERE business_id = ? ORDER BY id",
+            (business_id,),
+        ).fetchall()
+        return [_row_to_research_outcome(row) for row in rows]
+
 
 # --- row helpers ---------------------------------------------------------
 
@@ -543,6 +586,19 @@ def _row_to_opportunity(row: sqlite3.Row) -> Opportunity:
         confidence=Confidence(row["confidence"]),
         reasoning=row["reasoning"],
         ungrounded_claims=tuple(json.loads(row["ungrounded_json"])),
+        created_at=row["created_at"],
+    )
+
+
+def _row_to_research_outcome(row: sqlite3.Row) -> ResearchOutcome:
+    return ResearchOutcome(
+        id=int(row["id"]),
+        business_id=int(row["business_id"]),
+        source_url=row["source_url"],
+        outcome=row["outcome"],
+        pages_fetched=int(row["pages_fetched"]),
+        signals_added=int(row["signals_added"]),
+        reason=row["reason"],
         created_at=row["created_at"],
     )
 

@@ -19,6 +19,7 @@ from app.config.defaults import load_categories
 from app.config.settings import Settings
 from app.database.dedup import normalize_address, normalize_domain, phone_last10
 from app.discovery.base import DiscoveredBusiness, DiscoveryRequest
+from app.discovery.classification import classification_tags, is_retail
 from app.logging_utils import get_logger
 from app.models import Location
 
@@ -167,14 +168,25 @@ def build_overpass_query(
     return "\n".join(lines)
 
 
-def parse_overpass(payload: Any, request: DiscoveryRequest) -> list[DiscoveredBusiness]:
+def parse_overpass(
+    payload: Any,
+    request: DiscoveryRequest,
+    *,
+    categories_config: dict[str, Any] | None = None,
+) -> list[DiscoveredBusiness]:
     """Convert Overpass elements into provider-neutral businesses.
 
     Elements are grouped into one business only when they share a name AND
     identity evidence (same phone, website/domain or address) within
     :data:`SAME_BUSINESS_MAX_DISTANCE_M`. Shared names alone never merge
     distinct businesses.
+
+    Broad searches (for example ``beauty salon``) can match *retail* shops that
+    merely share an OpenStreetMap tag. Results are classified from their actual
+    tags and confidently-retail shops are excluded, while records with
+    incomplete tags are preserved.
     """
+    config = categories_config if categories_config is not None else load_categories()
     elements = payload.get("elements", []) if isinstance(payload, dict) else []
     grouped: dict[str, list[dict[str, Any]]] = {}
     order: list[str] = []
@@ -191,6 +203,15 @@ def parse_overpass(payload: Any, request: DiscoveryRequest) -> list[DiscoveredBu
     results: list[DiscoveredBusiness] = []
     for name in order:
         for cluster in _cluster_elements(grouped[name]):
+            merged = _merged_tags(cluster)
+            if is_retail(merged, config):
+                logger.info(
+                    "discovery.excluded_retail name=%s query_category=%s tags=%s",
+                    name,
+                    request.category,
+                    classification_tags(merged),
+                )
+                continue
             if len(results) >= request.limit:
                 return results
             results.append(_business_from_cluster(name, cluster, request))
@@ -226,6 +247,8 @@ def _business_from_cluster(
             element_id=primary_element.get("id", ""),
         ),
         locations=locations,
+        query_category=request.category,
+        tags=tuple(sorted(primary_tags.items())),
     )
 
 
@@ -414,7 +437,7 @@ class OverpassProvider:
             ),
             service="Overpass",
         )
-        results = parse_overpass(payload, request)
+        results = parse_overpass(payload, request, categories_config=self._categories)
         logger.info("discovery.complete provider=overpass count=%s", len(results))
         return results
 

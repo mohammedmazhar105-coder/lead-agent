@@ -501,6 +501,74 @@ def test_follows_redirect_to_public_target(tmp_path) -> None:
     assert {page.url for page in outcome.pages} == {"https://public.example/home"}
 
 
+def test_redirect_without_location_fails_cleanly(tmp_path) -> None:
+    for location in ("", "   "):
+        routes = {
+            "https://public.example/": RedirectingStubResponse(302, location),
+        }
+        session = StubSession(routes)
+        fetcher = WebsiteFetcher(
+            Settings(
+                cache_dir=str(tmp_path / "cache"),
+                request_delay_seconds=0.0,
+                respect_robots=False,
+            ),
+            session=session,
+            resolver=_public_resolver,
+        )
+        outcome = fetcher.fetch_site_outcome("https://public.example/")
+        assert outcome.pages == []
+        assert any("redirect without location" in r for _, r in outcome.failures), location
+        # No destination is guessed or contacted beyond the requested URL.
+        assert session.requested == ["https://public.example/"]
+
+
+def test_redirect_loop_is_bounded_and_reported(tmp_path) -> None:
+    class LoopingSession:
+        def get(self, url: str, **kwargs: object) -> RedirectingStubResponse:
+            return RedirectingStubResponse(302, "https://public.example/")
+
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+        ),
+        session=LoopingSession(),
+        resolver=_public_resolver,
+    )
+    outcome = fetcher.fetch_site_outcome("https://public.example/")
+    assert outcome.pages == []
+    assert any("redirect loop" in r for _, r in outcome.failures)
+
+
+def test_redirect_chain_is_bounded(tmp_path) -> None:
+    class CountingSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get(self, url: str, **kwargs: object) -> RedirectingStubResponse:
+            self.calls += 1
+            target = f"https://public.example/hop{self.calls}"
+            return RedirectingStubResponse(302, target)
+
+    session = CountingSession()
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+        ),
+        session=session,
+        resolver=_public_resolver,
+    )
+    outcome = fetcher.fetch_site_outcome("https://public.example/")
+    assert outcome.pages == []
+    assert any("too many redirects" in r for _, r in outcome.failures)
+    # Bounded: we never follow an unbounded chain.
+    assert session.calls <= 6
+
+
 def test_public_hostname_still_researched_normally(tmp_path) -> None:
     fetcher = WebsiteFetcher(
         Settings(cache_dir=str(tmp_path / "cache"), request_delay_seconds=0.0),
@@ -860,3 +928,56 @@ def test_pinned_connection_preserves_host_header_end_to_end(tmp_path, monkeypatc
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_normalize_url_strips_userinfo_credentials() -> None:
+    from app.research.fetcher import normalize_url
+
+    assert normalize_url("https://user:secret@site.example/path") == (
+        "https://site.example/path"
+    )
+    assert normalize_url("http://user@site.example/") == "http://site.example/"
+    # A host-only URL is unchanged.
+    assert normalize_url("https://site.example/") == "https://site.example/"
+
+
+def test_fetch_site_outcome_rejects_oversized_response(tmp_path) -> None:
+    routes = {"https://site.example/": StubResponse(200, "x" * 5000)}
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+            max_response_bytes=1000,
+        ),
+        session=StubSession(routes),
+        resolver=_public_resolver,
+    )
+    outcome = fetcher.fetch_site_outcome("https://site.example/")
+    assert outcome.pages == []
+    assert any("response too large" in reason for _, reason in outcome.failures)
+
+
+def test_fetch_site_outcome_rejects_oversized_content_length(tmp_path) -> None:
+    class ContentLengthResponse(StubResponse):
+        def __init__(self, status: int, body: str, length: int) -> None:
+            super().__init__(status, body)
+            self.headers = {
+                "Content-Type": "text/html",
+                "Content-Length": str(length),
+            }
+
+    routes = {"https://site.example/": ContentLengthResponse(200, "hi", 10_000_000)}
+    fetcher = WebsiteFetcher(
+        Settings(
+            cache_dir=str(tmp_path / "cache"),
+            request_delay_seconds=0.0,
+            respect_robots=False,
+            max_response_bytes=1000,
+        ),
+        session=StubSession(routes),
+        resolver=_public_resolver,
+    )
+    outcome = fetcher.fetch_site_outcome("https://site.example/")
+    assert outcome.pages == []
+    assert any("response too large" in reason for _, reason in outcome.failures)

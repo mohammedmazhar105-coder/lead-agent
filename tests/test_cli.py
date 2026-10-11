@@ -169,6 +169,76 @@ def test_cli_research_failure_exits_nonzero(settings, capsys, monkeypatch) -> No
     assert "fetch_failures=2" in captured.err
 
 
+def test_cli_research_no_extractable_text_exits_nonzero(
+    settings, capsys, monkeypatch
+) -> None:
+    import app.cli.main as cli_main
+    from app.research.service import ResearchResult
+
+    repo = _open_repo(settings)
+    business, _ = repo.upsert_business(
+        Business(
+            name="JsOnly",
+            website="https://js-only.example/",
+            city="Austin",
+            country="US",
+            category="spa",
+        )
+    )
+    monkeypatch.setattr(
+        cli_main,
+        "research_business",
+        lambda _repo, business_id, _settings: ResearchResult(
+            business_id=business_id,
+            pages_fetched=1,
+            signals_added=0,
+            outcome="no_extractable_text",
+            reason="fetched 1 page(s) with no extractable text",
+        ),
+    )
+    code = main(["research", "--business-id", str(business.id)], settings=settings)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "no_extractable_text" in captured.err
+
+
+def test_cli_research_continues_after_record_error(settings, capsys, monkeypatch) -> None:
+    import app.cli.main as cli_main
+    from app.research.service import ResearchResult
+
+    repo = _open_repo(settings)
+    broken, _ = repo.upsert_business(
+        Business(
+            name="Broken",
+            website="https://broken.example/",
+            city="A",
+            country="US",
+            category="spa",
+        )
+    )
+    healthy, _ = repo.upsert_business(
+        Business(
+            name="Healthy",
+            website="https://healthy.example/",
+            city="B",
+            country="US",
+            category="spa",
+        )
+    )
+
+    def fake_research(_repo, business_id, _settings):
+        if business_id == broken.id:
+            raise RuntimeError("unexpected research crash")
+        return ResearchResult(business_id=business_id, pages_fetched=1, signals_added=0)
+
+    monkeypatch.setattr(cli_main, "research_business", fake_research)
+    code = main(["research", "--all"], settings=settings)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert f"business_id={broken.id} research_failed" in captured.err
+    assert f"business_id={healthy.id} pages=1" in captured.out
+
+
 def test_cli_export_writes_files(settings, tmp_path, capsys) -> None:
     repo = _open_repo(settings)
     business, _ = repo.upsert_business(
@@ -299,3 +369,24 @@ def test_cmd_analyze_shares_budget_across_businesses(settings, capsys, monkeypat
     assert seen[0] is not None
     assert seen[0] is seen[1]
     assert seen[0].limit == settings.ai_max_calls
+
+
+def test_cmd_analyze_small_flag_uses_small_model(settings, capsys, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import app.cli.main as cli_main
+
+    settings = replace(
+        settings, ai_enabled=True, ai_model="ibm/granite4.2:8b", ai_small_model="llama3.2:3b"
+    )
+    repo = _open_repo(settings)
+    repo.upsert_business(Business(name="One", city="A", country="US"))
+    seen: list = []
+
+    def fake_analyze(repository, business_id, _settings, *, use_ai=False, budget=None):
+        seen.append(_settings.ai_model)
+        return _rule_opportunity(business_id)
+
+    monkeypatch.setattr(cli_main, "analyze_business", fake_analyze)
+    assert main(["analyze", "--all", "--ai", "--small"], settings=settings) == 0
+    assert seen == ["llama3.2:3b"]

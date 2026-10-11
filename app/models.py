@@ -153,6 +153,25 @@ class Opportunity:
     created_at: str = ""
 
 
+@dataclass(frozen=True)
+class ResearchOutcome:
+    """A single website-research attempt with its diagnosed result.
+
+    Persisted so every attempt is auditable, including the cases that used to
+    vanish: fetches that failed, were skipped for lack of a website, or
+    succeeded at the HTTP level but yielded no extractable text.
+    """
+
+    id: int | None = None
+    business_id: int | None = None
+    source_url: str = ""
+    outcome: str = ""
+    pages_fetched: int = 0
+    signals_added: int = 0
+    reason: str = ""
+    created_at: str = ""
+
+
 def to_dict(obj: Any) -> dict[str, Any]:
     """Convert a dataclass (or nested dataclass graph) to a plain dict."""
     if hasattr(obj, "__dataclass_fields__"):
@@ -177,6 +196,7 @@ __all__ = [
     "Confidence",
     "Location",
     "Opportunity",
+    "ResearchOutcome",
     "ScoreContribution",
     "Signal",
     "SignalCategory",

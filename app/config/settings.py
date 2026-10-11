@@ -86,6 +86,10 @@ class Settings:
     max_pages_per_site: int = 5
     respect_robots: bool = True
     cache_ttl_seconds: int = 604800
+    # Hard cap on a single fetched response (bytes/chars). Oversized pages are
+    # rejected instead of being loaded, so a hostile or broken server cannot
+    # exhaust memory.
+    max_response_bytes: int = 2_000_000
 
     scoring_file: str = ""
     packages_file: str = ""
@@ -93,9 +97,13 @@ class Settings:
     categories_file: str = ""
 
     ai_enabled: bool = False
-    ai_base_url: str = "https://api.openai.com/v1"
+    # Local-first: default to a local Ollama server (no API key, no cloud
+    # fallback). Point ai_base_url at any OpenAI-compatible endpoint to change.
+    ai_base_url: str = "http://localhost:11434/v1"
     ai_api_key: str = ""
-    ai_model: str = "gpt-4o-mini"
+    ai_model: str = "ibm/granite4.2:8b"
+    # Smaller local model for faster/lower-resource runs (e.g. `analyze --small`).
+    ai_small_model: str = "llama3.2:3b"
     ai_max_tokens: int = 1024
     ai_max_calls: int = 10
     # AI generation is not a quick HTTP fetch: local models can take minutes,
@@ -126,14 +134,22 @@ class Settings:
             max_pages_per_site=_get_int(env, "LEAD_AGENT_MAX_PAGES_PER_SITE", 5),
             respect_robots=_get_bool(env, "LEAD_AGENT_RESPECT_ROBOTS", True),
             cache_ttl_seconds=_get_int(env, "LEAD_AGENT_CACHE_TTL_SECONDS", 604800),
+            max_response_bytes=_get_int(
+                env, "LEAD_AGENT_MAX_RESPONSE_BYTES", 2_000_000
+            ),
             scoring_file=_get_str(env, "LEAD_AGENT_SCORING_FILE", ""),
             packages_file=_get_str(env, "LEAD_AGENT_PACKAGES_FILE", ""),
             signal_rules_file=_get_str(env, "LEAD_AGENT_SIGNAL_RULES_FILE", ""),
             categories_file=_get_str(env, "LEAD_AGENT_CATEGORIES_FILE", ""),
             ai_enabled=_get_bool(env, "LEAD_AGENT_AI_ENABLED", False),
-            ai_base_url=_get_str(env, "LEAD_AGENT_AI_BASE_URL", "https://api.openai.com/v1"),
+            ai_base_url=_get_str(
+                env, "LEAD_AGENT_AI_BASE_URL", "http://localhost:11434/v1"
+            ),
             ai_api_key=_get_str(env, "LEAD_AGENT_AI_API_KEY", ""),
-            ai_model=_get_str(env, "LEAD_AGENT_AI_MODEL", "gpt-4o-mini"),
+            ai_model=_get_str(env, "LEAD_AGENT_AI_MODEL", "ibm/granite4.2:8b"),
+            ai_small_model=_get_str(
+                env, "LEAD_AGENT_AI_SMALL_MODEL", "llama3.2:3b"
+            ),
             ai_max_tokens=_get_int(env, "LEAD_AGENT_AI_MAX_TOKENS", 1024),
             ai_max_calls=_get_int(env, "LEAD_AGENT_AI_MAX_CALLS", 10),
             ai_timeout=_get_int(env, "LEAD_AGENT_AI_TIMEOUT", 600),

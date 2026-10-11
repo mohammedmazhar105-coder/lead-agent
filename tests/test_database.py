@@ -13,6 +13,7 @@ from app.models import (
     LeadScore,
     Location,
     Opportunity,
+    ResearchOutcome,
     ScoreContribution,
     Signal,
     SignalCategory,
@@ -33,6 +34,36 @@ def test_initialize_is_idempotent(db: Database) -> None:
     db.initialize()
     db.initialize()
     assert EXPECTED_TABLES.issubset(_table_names(db))
+
+
+def test_initialize_adds_research_outcomes_to_existing_db(db: Database) -> None:
+    db.connection.execute("DROP TABLE research_outcomes")
+    db.connection.commit()
+    db.initialize()
+    assert "research_outcomes" in _table_names(db)
+
+
+def test_research_outcome_roundtrip(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Glow", city="Austin", country="US"))
+    saved = repo.save_research_outcome(
+        ResearchOutcome(
+            business_id=business.id,
+            source_url="https://glow.example/",
+            outcome="no_extractable_text",
+            pages_fetched=2,
+            signals_added=0,
+            reason="fetched 2 page(s) with no extractable text",
+            created_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    assert saved.id is not None
+    outcomes = repo.research_outcomes_for(business.id)
+    assert len(outcomes) == 1
+    assert outcomes[0].outcome == "no_extractable_text"
+    assert outcomes[0].pages_fetched == 2
+    assert outcomes[0].reason == "fetched 2 page(s) with no extractable text"
+    assert outcomes[0].created_at == "2026-10-07T00:00:00+00:00"
 
 
 def test_business_create_read_update_delete(db: Database) -> None:

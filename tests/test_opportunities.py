@@ -406,7 +406,15 @@ def test_ai_requires_enabled_flag() -> None:
 
 
 def test_ai_requires_api_key() -> None:
-    analyzer = AIAnalyzer(Settings(ai_enabled=True, ai_api_key=""))
+    # A remote (non-local) endpoint still requires a key; the local-first
+    # default would otherwise proceed without one.
+    analyzer = AIAnalyzer(
+        Settings(
+            ai_enabled=True,
+            ai_api_key="",
+            ai_base_url="https://api.openai.com/v1",
+        )
+    )
     with pytest.raises(ValueError, match="API key"):
         analyzer.analyze(_ai_context())
 

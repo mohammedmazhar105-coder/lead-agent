@@ -59,7 +59,7 @@ python main.py discover --country US --region TX --city Austin --category "med s
 | `discover` | Find businesses (`--provider overpass\|fixture`, `--country`, `--city`, `--region`, `--category`, `--limit`, `--fixture`) |
 | `research` | Fetch websites and extract signals (`--business-id` or `--all`) |
 | `score` | Evidence-based scoring (`--business-id` or `--all`) |
-| `analyze` | Rule-based opportunity analysis; `--ai` for AI analysis (opt-in) |
+| `analyze` | Rule-based opportunity analysis; `--ai` for AI analysis (opt-in); `--small` uses the smaller local model |
 | `show` | Full record for one business (`--business-id`) |
 | `export` | CSV/JSON lead export (`--format csv\|json\|both`) |
 | `packages` | Automation packages and prices |
@@ -87,14 +87,20 @@ code. Override with `LEAD_AGENT_SCORING_FILE`, `LEAD_AGENT_PACKAGES_FILE`,
 ## AI (optional, off by default)
 
 AI analysis only runs with **both** `--ai` on the command **and**
-`LEAD_AGENT_AI_ENABLED=true`. Any OpenAI-compatible endpoint works
-(`LEAD_AGENT_AI_BASE_URL`, e.g. OpenRouter or local Ollama). AI output is
-validated against a strict schema (markdown code fences tolerated), grounded
-against recorded signals, and is never allowed to exceed `INFERRED`
-confidence. Details:
+`LEAD_AGENT_AI_ENABLED=true`. It is **local-first**: the default endpoint is a
+local Ollama server (`http://localhost:11434/v1`, model
+`ibm/granite4.2:8b`), so no API key is needed and no data leaves the machine.
+Point `LEAD_AGENT_AI_BASE_URL` at any OpenAI-compatible endpoint (OpenAI,
+OpenRouter, LM Studio) to use a different backend. AI output is validated
+against a strict schema (markdown code fences tolerated), grounded against
+recorded signals, and is never allowed to exceed `INFERRED` confidence.
+Details:
 
 - `LEAD_AGENT_AI_API_KEY` is required for remote endpoints; local endpoints
   (`localhost`, `127.0.0.1`, `::1`, `.local`) work keyless
+- `LEAD_AGENT_AI_MODEL` selects the model (default `ibm/granite4.2:8b`);
+  `analyze --ai --small` uses `LEAD_AGENT_AI_SMALL_MODEL` (default
+  `llama3.2:3b`) for faster, lower-resource runs
 - `LEAD_AGENT_AI_MAX_CALLS` caps AI HTTP calls per `analyze --ai` invocation;
   cache hits do not consume budget
 - `LEAD_AGENT_AI_MAX_TOKENS` (default 1024) is the output budget per attempt;
@@ -117,12 +123,14 @@ confidence. Details:
 - Identifying `LEAD_AGENT_USER_AGENT` (project + purpose; public OSM services
   reject generic or placeholder contacts — set a real reachable address)
 - Response cache with TTL (`LEAD_AGENT_CACHE_TTL_SECONDS`), bounded pages/site
-- Bounded timeouts on every request
+- Oversized responses rejected (`LEAD_AGENT_MAX_RESPONSE_BYTES`, default 2 MB)
+- URLs are stored without embedded credentials (userinfo is stripped)
+- Bounded timeouts on every request; one bad website never aborts a batch run
 
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 190 tests
+.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 287 tests
 .\.venv\Scripts\python.exe -m pytest tests/ -q --cov=app                # coverage
 .\.venv\Scripts\python.exe -m ruff check .                              # lint
 .\.venv\Scripts\python.exe -m mypy app                                  # types

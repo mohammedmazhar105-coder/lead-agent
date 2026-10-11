@@ -65,6 +65,7 @@ class FixtureProvider:
             )
             for loc in raw.get("locations", [])
         )
+        tags = raw.get("tags", {})
         return DiscoveredBusiness(
             name=str(raw.get("name", "")),
             website=str(raw.get("website", "")),
@@ -77,6 +78,10 @@ class FixtureProvider:
             source=str(raw.get("source", "fixture")),
             source_url=str(raw.get("source_url", "")),
             locations=locations,
+            query_category=request.category,
+            tags=tuple(sorted((str(k), str(v)) for k, v in tags.items()))
+            if isinstance(tags, dict)
+            else (),
         )
 
 

@@ -104,4 +104,18 @@ CREATE TABLE IF NOT EXISTS opportunities (
     UNIQUE (business_id, analysis_type)
 );
 CREATE INDEX IF NOT EXISTS idx_opportunities_business ON opportunities(business_id);
+
+CREATE TABLE IF NOT EXISTS research_outcomes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id   INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    source_url    TEXT NOT NULL DEFAULT '',
+    outcome       TEXT NOT NULL CHECK (
+        outcome IN ('success','no_extractable_text','failure','skipped_no_website')),
+    pages_fetched INTEGER NOT NULL DEFAULT 0,
+    signals_added INTEGER NOT NULL DEFAULT 0,
+    reason        TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_research_outcomes_business
+    ON research_outcomes(business_id);
 """

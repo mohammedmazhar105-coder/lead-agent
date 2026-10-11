@@ -64,6 +64,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _target_args(analyze)
     analyze.add_argument("--ai", action="store_true", help="use AI analysis (must be enabled)")
 
+    analyze.add_argument(
+        "--small",
+        action="store_true",
+        help="with --ai, use the smaller local model (settings.ai_small_model)",
+    )
+
     show = sub.add_parser("show", help="show one business with score and analysis")
     show.add_argument("--business-id", type=int, required=True)
 
@@ -175,9 +181,32 @@ def _cmd_research(args: argparse.Namespace, settings: Settings) -> int:
     database, repository = _open_repository(settings)
     try:
         for business_id in _targets(args, repository):
-            result = research_business(repository, business_id, settings)
+            try:
+                result = research_business(repository, business_id, settings)
+            except LookupError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one record must not abort the batch
+                detail = " ".join(str(exc).split()) or exc.__class__.__name__
+                print(
+                    f"business_id={business_id} research_failed error={detail}",
+                    file=sys.stderr,
+                )
+                logger.error(
+                    "cli.research_failed business_id=%s error=%s", business_id, detail
+                )
+                failed = True
+                continue
             if result.skipped_reason:
                 print(f"business_id={business_id} skipped={result.skipped_reason}")
+            elif result.outcome == "no_extractable_text":
+                # HTTP succeeded but nothing readable was extracted; this is not
+                # a full research success, so surface it distinctly.
+                print(
+                    f"business_id={business_id} no_extractable_text "
+                    f"pages={result.pages_fetched} signals={result.signals_added}",
+                    file=sys.stderr,
+                )
+                failed = True
             elif result.pages_fetched == 0:
                 # A website that yielded no pages and no skips is a failed
                 # research: surface it loudly instead of reporting success.
@@ -220,6 +249,9 @@ def _cmd_score(args: argparse.Namespace, settings: Settings) -> int:
 def _cmd_analyze(args: argparse.Namespace, settings: Settings) -> int:
     database, repository = _open_repository(settings)
     failed = False
+    if args.ai and args.small:
+        # Smaller local model for faster / lower-resource runs.
+        settings = replace(settings, ai_model=settings.ai_small_model)
     budget = AiCallBudget(settings.ai_max_calls) if args.ai else None
     try:
         for business_id in _targets(args, repository):

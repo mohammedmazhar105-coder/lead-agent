@@ -62,6 +62,29 @@ class FetchOutcome:
     failures: list[tuple[str, str]]
 
 
+def _netloc_without_userinfo(netloc: str) -> str:
+    """Drop any ``user:password@`` userinfo from a URL authority."""
+    if "@" in netloc:
+        return netloc.rsplit("@", 1)[1]
+    return netloc
+
+
+def redact_url_credentials(url: str) -> str:
+    """Return ``url`` with userinfo removed. Never raises, preserves the rest.
+
+    Used before persisting any URL so credentials embedded by a source are
+    never stored or exported.
+    """
+    raw = (url or "").strip()
+    if not raw or "://" not in raw:
+        return raw
+    parsed = urlparse(raw)
+    if "@" not in parsed.netloc:
+        return raw
+    netloc = _netloc_without_userinfo(parsed.netloc)
+    return parsed._replace(netloc=netloc).geturl()
+
+
 def normalize_url(url: str) -> str:
     raw = (url or "").strip()
     if not raw:
@@ -73,19 +96,23 @@ def normalize_url(url: str) -> str:
         raise ValueError(f"unsupported url scheme: {parsed.scheme!r}")
     if not parsed.netloc:
         raise ValueError(f"invalid url: {url!r}")
-    return f"{parsed.scheme}://{parsed.netloc.lower()}{parsed.path or '/'}" + (
+    netloc = _netloc_without_userinfo(parsed.netloc).lower()
+    if not netloc:
+        raise ValueError(f"invalid url: {url!r}")
+    return f"{parsed.scheme}://{netloc}{parsed.path or '/'}" + (
         f"?{parsed.query}" if parsed.query else ""
     )
 
 
 def _origin(url: str) -> str:
     parsed = urlparse(url)
-    return f"{parsed.scheme}://{parsed.netloc.lower()}"
+    netloc = _netloc_without_userinfo(parsed.netloc).lower()
+    return f"{parsed.scheme}://{netloc}"
 
 
 def _host(url: str) -> str:
     """Lowercased host with a leading ``www.`` stripped, for identity checks."""
-    netloc = urlparse(url).netloc.lower()
+    netloc = _netloc_without_userinfo(urlparse(url).netloc).lower()
     return netloc[4:] if netloc.startswith("www.") else netloc
 
 
@@ -501,7 +528,12 @@ class WebsiteFetcher:
         validated.
         """
         current = url
+        visited: set[str] = set()
         for _ in range(_MAX_REDIRECTS + 1):
+            if current in visited:
+                logger.warning("research.redirect_loop url=%s", current)
+                return None, current, "redirect loop"
+            visited.add(current)
             reason = self._target_reason(current)
             if reason:
                 logger.warning("research.blocked_target url=%s reason=%s", current, reason)
@@ -520,13 +552,28 @@ class WebsiteFetcher:
             if getattr(response, "status_code", 0) not in _REDIRECT_STATUSES:
                 return response, current, ""
             try:
-                location = str(response.headers.get("Location") or "")
-            except Exception:  # noqa: BLE001 - malformed headers
-                location = ""
+                location = str(response.headers.get("Location") or "").strip()
+            except Exception:  # noqa: BLE001 - one bad page must not abort a site
+                return None, current, "redirect without location"
             if not location:
                 return None, current, "redirect without location"
             current = urljoin(current, location)
         return None, current, "too many redirects"
+
+    @staticmethod
+    def _declared_length(response: Any) -> int | None:
+        """Parse a trustworthy ``Content-Length`` header, else ``None``."""
+        try:
+            raw = response.headers.get("Content-Length")
+        except (AttributeError, TypeError):
+            return None
+        if raw is None:
+            return None
+        try:
+            length = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return None
+        return length if length >= 0 else None
 
     def _load_page(self, url: str) -> tuple[FetchedPage | None, str]:
         cached = self._read_cache(url)
@@ -544,7 +591,20 @@ class WebsiteFetcher:
         if content_type and "html" not in content_type:
             logger.info("research.skipped_non_html url=%s type=%s", url, content_type)
             return None, f"non-html content: {content_type}"
+        limit = self.settings.max_response_bytes
+        if limit > 0:
+            declared = self._declared_length(response)
+            if declared is not None and declared > limit:
+                logger.warning(
+                    "research.response_too_large url=%s bytes=%s", url, declared
+                )
+                return None, f"response too large: {declared} bytes"
         html = str(response.text)
+        if limit > 0 and len(html) > limit:
+            logger.warning(
+                "research.response_too_large url=%s chars=%s", url, len(html)
+            )
+            return None, f"response too large: {len(html)} chars"
         # Provenance is the final URL after redirects, itself validated above.
         provenance_url = str(getattr(response, "url", "") or final_url)
         reason = self._target_reason(provenance_url)
@@ -613,4 +673,5 @@ __all__ = [
     "WebsiteFetcher",
     "is_public_ip",
     "normalize_url",
+    "redact_url_credentials",
 ]

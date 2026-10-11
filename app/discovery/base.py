@@ -46,6 +46,8 @@ class DiscoveredBusiness:
     source: str = ""
     source_url: str = ""
     locations: tuple[Location, ...] = ()
+    query_category: str = ""
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 @runtime_checkable
@@ -71,6 +73,19 @@ def to_business(discovered: DiscoveredBusiness) -> Business:
         source=discovered.source,
         source_url=discovered.source_url,
     )
+
+
+def _discovery_summary(item: DiscoveredBusiness) -> str:
+    """Auditable discovery provenance: requested category + actual OSM tags."""
+    summary = f"discovered via {item.source}"
+    details = []
+    if item.query_category:
+        details.append(f"query_category={item.query_category!r}")
+    if item.tags:
+        details.append("osm_tags=" + ",".join(f"{k}={v}" for k, v in item.tags))
+    if details:
+        summary = f"{summary} ({'; '.join(details)})"
+    return summary
 
 
 def ingest_discovered(
@@ -125,7 +140,7 @@ def ingest_discovered(
                     source_type="discovery",
                     source_url=item.source_url,
                     provider=item.source,
-                    summary=f"discovered via {item.source}",
+                    summary=_discovery_summary(item),
                     retrieved_at=utc_now(),
                 )
             )
