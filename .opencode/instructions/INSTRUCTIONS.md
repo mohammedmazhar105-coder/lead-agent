@@ -301,17 +301,16 @@ interface Repository<T> {
 
 ## OpenCode-Specific Notes
 
-Since OpenCode does not support hooks, the following actions that were automated in Claude Code must be done manually:
+OpenCode supports hooks through plugins. This project ships the ECC hook plugin at `.opencode/plugins/` (registered via `plugin` in `.opencode/opencode.json`), which mirrors the Claude Code hook automation. The manual steps below remain a reliable fallback if a hook does not fire.
 
 ### After Writing/Editing Code
-- Run `prettier --write <file>` to format JS/TS files
-- Run `npx tsc --noEmit` to check for TypeScript errors
-- Check for console.log statements and remove them
+- Run `.\.venv\Scripts\ruff.exe check app tests` and `.\.venv\Scripts\python.exe -m mypy app` for Python changes
+- Check for leftover debug `print()` statements and remove them
 
 ### Before Committing
 - Run security checks manually
 - Verify no secrets in code
-- Run full test suite
+- Run the full test suite
 
 ### Commands Available
 

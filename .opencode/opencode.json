@@ -3,8 +3,7 @@
   "default_agent": "build",
   "instructions": [
     "AGENTS.md",
-    "CONTRIBUTING.md",
-    "instructions/INSTRUCTIONS.md",
+    ".opencode/instructions/INSTRUCTIONS.md",
     "skills/tdd-workflow/SKILL.md",
     "skills/security-review/SKILL.md",
     "skills/coding-standards/SKILL.md",
