@@ -647,3 +647,86 @@ def test_negation_guard_ignores_negation_outside_window() -> None:
     text = "We never did. " + "z " * 40 + "Book online with our system."
     keys = {s.key for s in extract_signals(rules, text, source_url="u")}
     assert "online_booking" in keys
+
+
+# --- P3 broadened coverage: positive wording ------------------------------
+
+
+def _keys(text: str) -> set[str]:
+    return {s.key for s in extract_signals(load_signal_rules(), text, source_url="u")}
+
+
+def test_broader_online_booking_phrases() -> None:
+    assert "online_booking" in _keys("Request an appointment online at any time.")
+    assert "online_booking" in _keys("Book now to reserve your slot.")
+    assert "online_booking" in _keys("Book your visit in a few taps.")
+
+
+def test_broader_appointment_based_phrases() -> None:
+    assert "appointment_based" in _keys("Schedule an appointment with our team.")
+    assert "appointment_based" in _keys("Book a consultation today.")
+    assert "appointment_based" in _keys("Appointments available this week.")
+
+
+def test_broader_hiring_phrases() -> None:
+    assert "hiring" in _keys("Apply now - positions available.")
+    assert "hiring" in _keys("We have two vacancies at reception.")
+    assert "hiring" in _keys("Join the team as a stylist.")
+
+
+def test_broader_multiple_locations_phrases() -> None:
+    assert "multiple_locations" in _keys("Find a location near you.")
+    assert "multiple_locations" in _keys("Visit our clinics across the city.")
+
+
+def test_broader_new_location_phrases() -> None:
+    assert "new_location" in _keys("Grand opening this weekend.")
+    assert "new_location" in _keys("We are now expanding to Leeds.")
+
+
+def test_broader_new_services_phrases() -> None:
+    assert "new_services" in _keys("We now offer gift cards.")
+    assert "new_services" in _keys("Newly added LED therapy treatments.")
+
+
+def test_broader_services_rich_phrases() -> None:
+    assert "services_rich" in _keys("See our services and view our treatments.")
+    assert "services_rich" in _keys("Our packages start at $99.")
+
+
+def test_broader_call_to_book_phrases() -> None:
+    assert "call_to_book" in _keys("Please call us to book your visit.")
+    assert "call_to_book" in _keys("Bookings by phone only.")
+
+
+def test_broader_contact_form_phrases() -> None:
+    assert "contact_form" in _keys("Complete the form and we will reply.")
+    assert "contact_form" in _keys("Drop us a message for enquiries.")
+
+
+# --- P3 broadened coverage: negative / retail guards ----------------------
+
+
+def test_shopping_boilerplate_not_misread_as_signals() -> None:
+    text = (
+        "Shop our new arrivals. Add to cart. Free shipping on orders over $50. "
+        "Find us on the high street."
+    )
+    keys = _keys(text)
+    assert "online_booking" not in keys
+    assert "appointment_based" not in keys
+    assert "hiring" not in keys
+    assert "new_location" not in keys
+    assert "services_rich" not in keys
+
+
+def test_generic_coming_soon_is_not_a_location_signal() -> None:
+    assert "new_location" not in _keys("Coming soon to a store near you.")
+
+
+def test_hours_do_not_match_bare_day_names() -> None:
+    assert "hours_detail" not in _keys("We open on Monday and Friday.")
+
+
+def test_find_us_phrase_is_not_multiple_locations() -> None:
+    assert "multiple_locations" not in _keys("Find us at 123 Main Street.")

@@ -46,7 +46,7 @@
     ]
   },
   "signal_to_fact": {
-    "staff_visible": ["has_staff_list", "team_page"],
+    "staff_visible": ["has_staff_list"],
     "booking_friction": ["call_to_book", "manual_booking_language"],
     "review_pain": ["review_operational_pain"],
     "contact_form": ["contact_form"],
@@ -61,15 +61,6 @@
     "tech_adoption": ["tech_adoption"],
     "online_booking": ["online_booking"],
     "hours_detail": ["hours_detail"],
-    "services_rich": ["services_rich", "large_service_menu"]
-  },
-  "fact_confidence": {
-    "target_category_exact": "VERIFIED",
-    "target_category_related": "VERIFIED",
-    "country_supported": "VERIFIED",
-    "has_website": "VERIFIED",
-    "has_contact": "VERIFIED",
-    "multiple_locations": "VERIFIED",
-    "appointment_based": "VERIFIED"
+    "services_rich": ["services_rich"]
   }
 }

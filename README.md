@@ -127,10 +127,24 @@ Details:
 - URLs are stored without embedded credentials (userinfo is stripped)
 - Bounded timeouts on every request; one bad website never aborts a batch run
 
+## Known limitations
+
+- **US vs UK website coverage.** Discovery works for both the US and UK, but the
+  share of leads with a resolvable website is much lower in the UK sample. This is
+  a data-availability limitation, not a filter: OpenStreetMap `website`/`contact:*`
+  tags are populated far less often for UK businesses, so more UK records fall
+  back to a phone-only profile. No scraping of directory or aggregator sites is
+  attempted (see Politeness above); adding another source would require a
+  separately reviewed, terms-compliant integration.
+- **Category precision.** A business's `category` is derived from OSM tags when
+  they unambiguously identify the type (e.g. `shop=nail_salon`); otherwise it
+  keeps the requested search category. `query_category` always records what was
+  searched, so the two can be compared downstream.
+
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 287 tests
+.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 314 tests
 .\.venv\Scripts\python.exe -m pytest tests/ -q --cov=app                # coverage
 .\.venv\Scripts\python.exe -m ruff check .                              # lint
 .\.venv\Scripts\python.exe -m mypy app                                  # types

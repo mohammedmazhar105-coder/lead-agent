@@ -8,6 +8,7 @@ overridden per deployment.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +53,7 @@ def load_signal_rules(override: str | Path | None = None) -> list[dict[str, Any]
     return data
 
 
-def normalize_category(raw: str, categories_config: dict[str, Any] | None = None) -> str:
+def normalize_category(raw: str, categories_config: Mapping[str, Any] | None = None) -> str:
     """Map a raw discovery category string to its canonical configured name.
 
     Matching is case-insensitive and whitespace-normalized; unknown categories

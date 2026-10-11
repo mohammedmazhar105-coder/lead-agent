@@ -8,6 +8,7 @@ from app.discovery.classification import (
     RETAIL,
     SERVICE,
     UNKNOWN,
+    classify_business_type,
     classify_osm_tags,
     is_retail,
 )
@@ -299,6 +300,49 @@ def test_parse_overpass_records_category_and_tag_provenance() -> None:
     assert business.query_category == "beauty salon"
     assert ("shop", "beauty") in business.tags
 
+
+def test_classify_business_type_derives_specific_category_from_tags() -> None:
+    config = load_categories()
+    # A broad query must still surface the true, tag-evidenced business type.
+    assert classify_business_type({"shop": "nail salon"}, "med spa", config) == "nail salon"
+    assert classify_business_type({"shop": "hairdresser"}, "beauty salon", config) == "hair salon"
+    assert classify_business_type({"shop": "barber"}, "beauty salon", config) == "barbershop"
+    assert classify_business_type({"shop": "massage"}, "spa", config) == "massage salon"
+
+
+def test_classify_business_type_keeps_requested_when_tags_ambiguous() -> None:
+    config = load_categories()
+    # shop=beauty does not distinguish a med spa from a beauty salon.
+    assert classify_business_type({"shop": "beauty"}, "med spa", config) == "med spa"
+    # Incomplete tags must never discard the requested category.
+    assert classify_business_type({}, "med spa", config) == "med spa"
+    assert classify_business_type({"phone": "123"}, "beauty salon", config) == "beauty salon"
+
+
+def test_parse_overpass_derives_specific_category_from_tags() -> None:
+    payload = {
+        "elements": [
+            {
+                "type": "node",
+                "id": 1,
+                "lat": 30.2,
+                "lon": -97.7,
+                "tags": {"name": "Precision Cuts", "shop": "hairdresser"},
+            },
+            {
+                "type": "node",
+                "id": 2,
+                "lat": 30.3,
+                "lon": -97.8,
+                "tags": {"name": "City Nails", "shop": "nail salon"},
+            },
+        ]
+    }
+    request = DiscoveryRequest(country="US", city="Austin", category="med spa")
+    by_name = {b.name: b for b in parse_overpass(payload, request)}
+    assert by_name["Precision Cuts"].category == "hair salon"
+    assert by_name["Precision Cuts"].query_category == "med spa"
+    assert by_name["City Nails"].category == "nail salon"
 
 
 def test_resolve_area_uses_city_then_region() -> None:

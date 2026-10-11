@@ -103,6 +103,15 @@
       "body piercing"
     ],
     "service_amenity_values": ["spa", "beauty"],
-    "service_leisure_values": ["sauna"]
+    "service_leisure_values": ["sauna"],
+    "tag_type_map": [
+      { "tag": "shop", "value": "nail salon", "category": "nail salon" },
+      { "tag": "shop", "value": "hairdresser", "category": "hair salon" },
+      { "tag": "shop", "value": "barber", "category": "barbershop" },
+      { "tag": "shop", "value": "massage", "category": "massage salon" },
+      { "tag": "shop", "value": "tanning salon", "category": "tanning salon" },
+      { "tag": "shop", "value": "tattoo", "category": "tattoo studio" },
+      { "tag": "leisure", "value": "sauna", "category": "sauna" }
+    ]
   }
 }

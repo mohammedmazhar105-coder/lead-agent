@@ -19,7 +19,11 @@ from app.config.defaults import load_categories
 from app.config.settings import Settings
 from app.database.dedup import normalize_address, normalize_domain, phone_last10
 from app.discovery.base import DiscoveredBusiness, DiscoveryRequest
-from app.discovery.classification import classification_tags, is_retail
+from app.discovery.classification import (
+    classification_tags,
+    classify_business_type,
+    is_retail,
+)
 from app.logging_utils import get_logger
 from app.models import Location
 
@@ -214,12 +218,15 @@ def parse_overpass(
                 continue
             if len(results) >= request.limit:
                 return results
-            results.append(_business_from_cluster(name, cluster, request))
+            results.append(_business_from_cluster(name, cluster, request, config))
     return results
 
 
 def _business_from_cluster(
-    name: str, cluster: list[dict[str, Any]], request: DiscoveryRequest
+    name: str,
+    cluster: list[dict[str, Any]],
+    request: DiscoveryRequest,
+    categories_config: dict[str, Any],
 ) -> DiscoveredBusiness:
     primary_tags = _merged_tags(cluster)
     primary_element = cluster[0]
@@ -240,7 +247,7 @@ def _business_from_cluster(
         city=city,
         region=request.region,
         country=request.country,
-        category=request.category,
+        category=classify_business_type(primary_tags, request.category, categories_config),
         source="overpass",
         source_url=OSM_ELEMENT_URL.format(
             element_type=primary_element.get("type", "node"),

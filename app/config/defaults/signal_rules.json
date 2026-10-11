@@ -3,28 +3,28 @@
     "key": "online_booking",
     "category": "scale",
     "confidence": "VERIFIED",
-    "pattern": "\\b(book (online|an appointment (online|now))|online booking|schedule (an appointment )?online|booking system|appointment scheduler|acuity|fresha|booksy|vagaro|mindbody|setmore|treatwell|phorest|square appointments)\\b",
+    "pattern": "\\b(book (online|now|an appointment (online|now)|a (session|class|slot))|online booking|book your (appointment|visit|session)|request an appointment( online)?|schedule (an appointment )?(online|now)|schedule your (appointment|visit)|reserve online|booking system|online scheduler|appointment scheduler|acuity|fresha|booksy|vagaro|mindbody|setmore|treatwell|phorest|square appointments)\\b",
     "label": "Online booking available"
   },
   {
     "key": "call_to_book",
     "category": "operational",
     "confidence": "VERIFIED",
-    "pattern": "\\b(call (us )?to book|phone (us )?to (book|reserve|schedule)|book by (phone|call)|ring us to book|email (us )?to book)\\b",
+    "pattern": "\\b(call (us |in )?to book|phone (us )?to (book|reserve|schedule)|book by (phone|call)|bookings? by (phone|call)|appointments? by phone|reserve by phone|ring us to book|email (us )?to book)\\b",
     "label": "Booking only by phone"
   },
   {
     "key": "manual_booking_language",
     "category": "operational",
     "confidence": "INFERRED",
-    "pattern": "\\b(dm (us )?to book|text (us )?to book|whatsapp (us )?to book|send us a (message|dm) to book|please call us for appointments?)\\b",
+    "pattern": "\\b(dm (us )?to book|text (us )?to book|whatsapp (us )?to book|message us to book|book via (dm|whatsapp|text|message)|send us a (message|dm) to book|please call us for appointments?)\\b",
     "label": "Booking via DM or text"
   },
   {
     "key": "contact_form",
     "category": "operational",
     "confidence": "INFERRED",
-    "pattern": "\\b(contact us|get in touch|send us a (message|enquiry|inquiry)|enquiry form|inquiry form|contact form)\\b",
+    "pattern": "\\b(contact us|get in touch|send us a (message|enquiry|inquiry)|enquiry form|inquiry form|contact form|complete (the|our) (contact )?form|fill (in|out) (the|our) form|drop us a (line|message)|message us)\\b",
     "label": "Enquiry form instead of instant booking"
   },
   {
@@ -45,7 +45,7 @@
     "key": "manual_process",
     "category": "operational",
     "confidence": "INFERRED",
-    "pattern": "\\b(fill out (our )?(paper )?form|paper form|manual (booking|confirmation)|we will (call|text) you back to confirm|confirmation by (phone|email) only)\\b",
+    "pattern": "\\b(fill out (our )?(paper )?form|paper form|manual (booking|confirmation|scheduling)|we will (call|text|email) you back to confirm|confirmation by (phone|email|text) only|bookings? (by|over the) (phone|telephone))\\b",
     "label": "Manual customer workflows"
   },
   {
@@ -59,7 +59,7 @@
     "key": "multiple_locations",
     "category": "scale",
     "confidence": "VERIFIED",
-    "pattern": "\\b(our locations|multiple locations|our (branches|studios|clinics)|locations (page|near you))\\b",
+    "pattern": "\\b(our locations|multiple locations|find a location|our (branches|studios|clinics|locations)|visit our (locations|studios|clinics|branches)|locations (page|near you)|all (our )?locations)\\b",
     "label": "Multiple locations"
   },
   {
@@ -73,28 +73,28 @@
     "key": "hours_detail",
     "category": "scale",
     "confidence": "INFERRED",
-    "pattern": "\\b(opening hours|opening times|our (opening )?hours|business hours|hours of operation|hours:)\\b",
+    "pattern": "\\b(opening hours|opening times|our (opening )?hours|business hours|trading hours|hours of operation|hours of business|hours:)\\b",
     "label": "Detailed opening hours"
   },
   {
     "key": "services_rich",
     "category": "scale",
     "confidence": "VERIFIED",
-    "pattern": "\\b(our (services|treatments)|full (service|treatment) menu|price list|service menu|browse our treatments)\\b",
+    "pattern": "\\b(our (services|treatments|packages)|full (service|treatment) menu|price list|service menu|treatment menu|browse our treatments|view our (services|treatments)|see our (services|treatments)|services we offer|treatments we offer)\\b",
     "label": "Large service menu"
   },
   {
     "key": "hiring",
     "category": "buying",
     "confidence": "VERIFIED",
-    "pattern": "\\b(now hiring|we'?re hiring|we are hiring|join our team|careers|job opening|looking for (a |an |our next )?(therapist|stylist|aesthetician|nurse|barber|masseur|receptionist|front desk|practitioner))\\b",
+    "pattern": "\\b(now hiring|we'?re hiring|we are hiring|join our team|join the team|careers|job opening|apply now|positions? (available|open)|vacancies|now accepting applications|looking for (a |an |our next )?(therapist|stylist|aesthetician|nurse|barber|masseur|receptionist|front desk|practitioner))\\b",
     "label": "Hiring signal"
   },
   {
     "key": "new_location",
     "category": "buying",
     "confidence": "VERIFIED",
-    "pattern": "\\b(grand opening|now open(ing)? in|new(ly)? (opened|launched) (our )?(new )?(location|studio|clinic|branch|site)|expanding to|second (location|studio|branch|clinic)|our (new|latest) (location|studio|clinic|branch))\\b",
+    "pattern": "\\b(grand opening|now open(ing)? in|new(ly)? (opened|launched) (our )?(new )?(location|studio|clinic|branch|site)|expanding to|we are (now )?expanding|opening a new|second (location|studio|branch|clinic)|our (new|latest|newest) (location|studio|clinic|branch))\\b",
     "label": "New or recent location"
   },
   {
@@ -108,7 +108,7 @@
     "key": "new_services",
     "category": "buying",
     "confidence": "VERIFIED",
-    "pattern": "\\b(new (service|treatment)|now offering|introducing our|just launched|new to (our )?menu|added (a|our) new)\\b",
+    "pattern": "\\b(new (service|treatment)|now offering|we now offer|introducing (our )?new|just launched|newly (added|launched)|new to (our )?menu|added (a|our) new|expanding our (menu|services|treatments))\\b",
     "label": "New services launched"
   },
   {
@@ -129,7 +129,7 @@
     "key": "appointment_based",
     "category": "scale",
     "confidence": "VERIFIED",
-    "pattern": "\\b(appointments? (required|only|recommended)|by appointment|book(ing)? (an )?appointment|reserve (a|your) (slot|time|appointment))\\b",
+    "pattern": "\\b(appointments? (required|only|recommended|available)|by appointment|book(ing)? (an )?appointment|book a consultation|schedule (an|your) appointment|make an appointment|request an appointment|reserve (a|your) (slot|time|appointment))\\b",
     "label": "Appointment-based business"
   }
 ]

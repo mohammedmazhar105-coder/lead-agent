@@ -18,7 +18,7 @@ from app.config.settings import Settings
 from app.database.repository import utc_now
 from app.logging_utils import get_logger
 from app.models import AnalysisType, Confidence, Opportunity
-from app.opportunities.grounding import ground_claims
+from app.opportunities.grounding import validate_claims
 from app.opportunities.packages import select_package
 from app.opportunities.rules import AnalysisContext
 
@@ -256,18 +256,15 @@ class AIAnalyzer:
         if not isinstance(raw_solution, str):
             raise ValueError("AI response was not valid JSON: unexpected field types")
 
-        signal_keys = [signal.key for signal in context.signals]
-        evidence = [signal.evidence for signal in context.signals]
-
-        grounded_pains, ungrounded = ground_claims(
-            [str(p) for p in raw_pains], signal_keys=signal_keys, evidence=evidence
+        grounded_pains, ungrounded = validate_claims(
+            [str(p) for p in raw_pains], signals=context.signals
         )
-        grounded_opportunities, ungrounded_opps = ground_claims(
-            [str(o) for o in raw_opportunities], signal_keys=signal_keys, evidence=evidence
+        grounded_opportunities, ungrounded_opps = validate_claims(
+            [str(o) for o in raw_opportunities], signals=context.signals
         )
         ungrounded.extend(ungrounded_opps)
-        grounded_solution, ungrounded_solution = ground_claims(
-            [raw_solution] if raw_solution else [], signal_keys=signal_keys, evidence=evidence
+        grounded_solution, ungrounded_solution = validate_claims(
+            [raw_solution] if raw_solution else [], signals=context.signals
         )
         ungrounded.extend(ungrounded_solution)
 

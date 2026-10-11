@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from app.config.defaults import load_categories
+from app.config.defaults import load_categories, normalize_category
 
 RETAIL = "retail"
 SERVICE = "service"
@@ -78,6 +78,30 @@ def is_retail(
     return classify_osm_tags(tags, config) == RETAIL
 
 
+def classify_business_type(
+    tags: Mapping[str, Any],
+    requested_category: str,
+    config: Mapping[str, Any] | None = None,
+) -> str:
+    """Canonical category derived from tags, falling back to the query.
+
+    ``shop``/``leisure`` values that unambiguously identify a distinct type
+    (for example ``shop=nail_salon``) override the requested search category, so
+    a broad ``med spa`` query can still surface the true business type. Tags
+    that do not distinguish types (``shop=beauty``, ``amenity=spa``) and
+    incomplete records keep the requested category, so a legitimately ambiguous
+    business is never mislabelled or discarded.
+    """
+    categories = config if config is not None else load_categories()
+    policy = categories.get("business_classification", {}) or {}
+    for entry in policy.get("tag_type_map", []) or []:
+        tag = _normalize(entry.get("tag"))
+        value = _normalize(entry.get("value"))
+        if tag and value and _normalize(tags.get(tag)) == value:
+            return str(entry.get("category", "")).strip()
+    return normalize_category(str(requested_category or ""), categories)
+
+
 def classification_tags(tags: Mapping[str, Any]) -> dict[str, str]:
     """The subset of tags relevant to classification, for audit logging."""
     return {
@@ -92,6 +116,7 @@ __all__ = [
     "SERVICE",
     "UNKNOWN",
     "classification_tags",
+    "classify_business_type",
     "classify_osm_tags",
     "is_retail",
 ]

@@ -19,7 +19,7 @@ from app.models import (
 )
 from app.opportunities.ai import AIAnalyzer
 from app.opportunities.analyze import analyze_business
-from app.opportunities.grounding import ground_claims
+from app.opportunities.grounding import validate_claims
 from app.opportunities.packages import select_package
 from app.opportunities.rules import AnalysisContext, analyze_rules
 
@@ -96,66 +96,117 @@ def test_select_package_unknown_requirement_raises() -> None:
 # --- grounding ------------------------------------------------------------
 
 
-def test_ground_claims_keeps_signal_key_claims() -> None:
-    grounded, ungrounded = ground_claims(
-        ["Manual phone booking friction observed (call_to_book) needs automation"],
-        signal_keys=["call_to_book"],
-        evidence=[],
+def _sig(key: str, evidence: str, confidence: Confidence = Confidence.VERIFIED) -> Signal:
+    return Signal(
+        business_id=1,
+        category=SignalCategory.OPERATIONAL,
+        key=key,
+        value=key,
+        evidence=evidence,
+        confidence=confidence,
     )
-    assert len(grounded) == 1
-    assert ungrounded == []
 
 
-def test_ground_claims_flags_ungrounded_claims() -> None:
-    grounded, ungrounded = ground_claims(
-        ["They already use an enterprise AI CRM platform"],
-        signal_keys=["call_to_book"],
-        evidence=["please call us to book"],
+def test_validate_claims_keeps_cited_claim() -> None:
+    signals = [_sig("call_to_book", "Please call us to book an appointment")]
+    grounded, flagged = validate_claims(
+        ["Customers must phone in to book (call_to_book)"], signals=signals
     )
-    assert grounded == []
-    assert len(ungrounded) == 1
+    assert grounded == ["Customers must phone in to book (call_to_book)"]
+    assert flagged == []
 
 
-def test_ground_claims_matches_evidence_tokens() -> None:
-    grounded, ungrounded = ground_claims(
-        ["Contact form routing is missing"],
-        signal_keys=[],
-        evidence=["contact form receives enquiries daily"],
-    )
-    assert len(grounded) == 1
-    assert ungrounded == []
+def test_validate_claims_accepts_bare_key() -> None:
+    signals = [_sig("call_to_book", "call us to book")]
+    grounded, flagged = validate_claims(["call_to_book friction"], signals=signals)
+    assert grounded == ["call_to_book friction"]
+    assert flagged == []
 
 
-def test_ground_claims_keeps_correctly_cited_claim() -> None:
-    grounded, ungrounded = ground_claims(
-        ["Customers must phone to book (call_to_book)"],
-        signal_keys=["call_to_book"],
-        evidence=["please call us to book"],
-    )
-    assert grounded == ["Customers must phone to book (call_to_book)"]
-    assert ungrounded == []
-
-
-def test_ground_claims_flags_missing_citation() -> None:
-    grounded, ungrounded = ground_claims(
-        ["The business lacks a modern digital strategy"],
-        signal_keys=["call_to_book"],
-        evidence=["please call us to book"],
+def test_validate_claims_flags_evidence_token_without_citation() -> None:
+    """A lexical match alone is no longer enough; a citation is required."""
+    signals = [_sig("contact_form", "contact form receives enquiries daily")]
+    grounded, flagged = validate_claims(
+        ["Contact form routing is missing"], signals=signals
     )
     assert grounded == []
-    assert ungrounded == ["The business lacks a modern digital strategy"]
+    assert flagged == ["Contact form routing is missing"]
 
 
-def test_ground_claims_flags_fabricated_signal_key() -> None:
-    grounded, ungrounded = ground_claims(
-        ["The business lacks a modern digital strategy (invented_key)"],
-        signal_keys=["call_to_book"],
-        evidence=["please call us to book"],
-    )
+def test_validate_claims_flags_contradiction() -> None:
+    signals = [_sig("online_booking", "Book your appointment online")]
+    claim = "The site does not offer online booking (online_booking)"
+    grounded, flagged = validate_claims([claim], signals=signals)
     assert grounded == []
-    assert ungrounded == [
-        "The business lacks a modern digital strategy (invented_key)"
+    assert flagged == [claim]
+
+
+def test_validate_claims_flags_unsupported_claim() -> None:
+    signals = [_sig("online_booking", "Book your appointment online")]
+    claim = "Buy our enterprise CRM license (online_booking)"
+    grounded, flagged = validate_claims([claim], signals=signals)
+    assert grounded == []
+    assert flagged == [claim]
+
+
+def test_validate_claims_flags_ambiguous_multiple_citations() -> None:
+    signals = [
+        _sig("call_to_book", "call us to book"),
+        _sig("online_booking", "book online"),
     ]
+    claim = "Automate booking (call_to_book) and capture demand (online_booking)"
+    grounded, flagged = validate_claims([claim], signals=signals)
+    assert grounded == []
+    assert flagged == [claim]
+
+
+def test_validate_claims_flags_fabricated_signal_key() -> None:
+    signals = [_sig("call_to_book", "please call us to book")]
+    claim = "The business lacks a modern digital strategy (invented_key)"
+    grounded, flagged = validate_claims([claim], signals=signals)
+    assert grounded == []
+    assert flagged == [claim]
+
+
+def test_validate_claims_rejects_prefix_only_overlap() -> None:
+    """Words that merely share a prefix must not establish support."""
+    signals = [
+        _sig("contact_form", "contact form receives enquiries daily"),
+        _sig("online_booking", "Book online with our booking system"),
+    ]
+    contactless = "Contactless payments now supported (contact_form)"
+    bookkeeping = "Bookkeeping service now available (online_booking)"
+    grounded, flagged = validate_claims([contactless, bookkeeping], signals=signals)
+    assert grounded == []
+    assert flagged == [contactless, bookkeeping]
+
+
+def test_validate_claims_accepts_inflection_variants() -> None:
+    """Plurals and simple verb forms still count as demonstrable support."""
+    signals = [
+        _sig("online_booking", "Book online with our booking system"),
+        _sig("services_rich", "our services and treatments"),
+    ]
+    claims = [
+        "Online bookings are available (online_booking)",
+        "Large service menu (services_rich)",
+    ]
+    grounded, flagged = validate_claims(claims, signals=signals)
+    assert flagged == []
+    assert grounded == claims
+
+
+def test_validate_claims_accepts_book_bookings_online_variants() -> None:
+    """The wording variations the extractor emits remain grounded."""
+    signals = [_sig("online_booking", "Book online with our booking system")]
+    claims = [
+        "Online booking is available (online_booking)",
+        "Customers can book online (online_booking)",
+        "Online bookings available (online_booking)",
+    ]
+    grounded, flagged = validate_claims(claims, signals=signals)
+    assert flagged == []
+    assert grounded == claims
 
 
 # --- rule-based analyzer --------------------------------------------------
