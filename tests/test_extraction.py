@@ -67,8 +67,7 @@ def test_metadata_signals_multi_location(db) -> None:
     )
     signals = metadata_signals(business, repo.locations_for(business.id))
     keys = {s.key for s in signals}
-    assert "multiple_locations" in keys
-    assert "appointment_based" in keys
+    assert keys == {"multiple_locations"}
     multi = next(s for s in signals if s.key == "multiple_locations")
     assert multi.confidence == Confidence.VERIFIED
     assert "2" in multi.evidence
@@ -81,9 +80,7 @@ def test_metadata_signals_single_location(db) -> None:
     )
     repo.add_locations(business.id, [Location(name="Solo", city="Leeds", country="UK")])
     signals = metadata_signals(business, repo.locations_for(business.id))
-    keys = {s.key for s in signals}
-    assert "multiple_locations" not in keys
-    assert "appointment_based" in keys
+    assert signals == []
 
 
 def test_research_service_extracts_and_persists(db, tmp_path) -> None:
@@ -125,13 +122,178 @@ def test_research_service_extracts_and_persists(db, tmp_path) -> None:
     keys = {s.key for s in stored}
     assert "online_booking" in keys
     assert "hiring" in keys
-    assert "appointment_based" in keys
 
     again = research_business(
         repo, business.id, settings, fetcher=StubFetcher()  # type: ignore[arg-type]
     )
     assert again.signals_added == 0
     assert len(repo.signals_for(business.id)) == len(stored)
+
+
+def test_failed_research_retains_discovery_metadata_signals(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+    from app.research.fetcher import FetchOutcome
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = ingest_discovered(
+        repo,
+        [
+            DiscoveredBusiness(
+                name="Chain Spa",
+                website="https://chain.example/",
+                city="Austin",
+                country="US",
+                category="spa",
+                source="fixture",
+                source_url="https://data.example/chain",
+                locations=(
+                    Location(name="Chain A", city="Austin", country="US"),
+                    Location(name="Chain B", city="Dallas", country="US"),
+                ),
+            )
+        ],
+    )[0]
+    assert any(s.key == "multiple_locations" for s in repo.signals_for(business.id))
+
+    class FailingFetcher:
+        def fetch_site_outcome(self, url: str) -> FetchOutcome:
+            return FetchOutcome(pages=[], failures=[(url, "HTTP 503")])
+
+    research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=FailingFetcher(),  # type: ignore[arg-type]
+    )
+    multi = [s for s in repo.signals_for(business.id) if s.key == "multiple_locations"]
+    assert len(multi) == 1
+
+
+def test_successful_research_does_not_duplicate_metadata_signals(db, tmp_path) -> None:
+    from app.config.settings import Settings
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+    from app.research.fetcher import FetchedPage
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    business, _ = ingest_discovered(
+        repo,
+        [
+            DiscoveredBusiness(
+                name="Chain Spa",
+                website="https://chain.example/",
+                city="Austin",
+                country="US",
+                category="spa",
+                source="fixture",
+                source_url="https://data.example/chain",
+                locations=(
+                    Location(name="Chain A", city="Austin", country="US"),
+                    Location(name="Chain B", city="Dallas", country="US"),
+                ),
+            )
+        ],
+    )[0]
+
+    class StubFetcher:
+        def fetch_site(self, url: str) -> list:
+            return [
+                FetchedPage(
+                    url=url,
+                    status=200,
+                    text="Book online with our scheduling system.",
+                    html="<html></html>",
+                    fetched_at="2026-10-07T00:00:00+00:00",
+                )
+            ]
+
+    result = research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=StubFetcher(),  # type: ignore[arg-type]
+    )
+    assert result.signals_added >= 1
+    multi = [s for s in repo.signals_for(business.id) if s.key == "multiple_locations"]
+    assert len(multi) == 1
+
+
+def test_reingest_after_source_url_change_does_not_duplicate_metadata_signal(
+    db,
+) -> None:
+    from dataclasses import replace
+
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+
+    repo = Repository(db)
+    item = DiscoveredBusiness(
+        name="Chain Spa",
+        city="Austin",
+        country="US",
+        category="spa",
+        source="fixture",
+        source_url="",
+        locations=(
+            Location(name="Chain A", city="Austin", country="US"),
+            Location(name="Chain B", city="Dallas", country="US"),
+        ),
+    )
+    business, _ = ingest_discovered(repo, [item])[0]
+    repo.update_business(replace(business, source_url="https://new.example/url"))
+
+    results = ingest_discovered(repo, [item])
+    multi = [s for s in repo.signals_for(business.id) if s.key == "multiple_locations"]
+    assert results[0][1] is False
+    assert len(multi) == 1
+    assert multi[0].source_url == ""
+    assert "2 locations" in multi[0].evidence
+
+
+def test_research_after_source_url_change_does_not_duplicate_metadata_signal(
+    db, tmp_path
+) -> None:
+    from dataclasses import replace
+
+    from app.config.settings import Settings
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+    from app.research.fetcher import FetchOutcome
+    from app.research.service import research_business
+
+    repo = Repository(db)
+    item = DiscoveredBusiness(
+        name="Chain Spa",
+        website="https://chain.example/",
+        city="Austin",
+        country="US",
+        category="spa",
+        source="fixture",
+        source_url="",
+        locations=(
+            Location(name="Chain A", city="Austin", country="US"),
+            Location(name="Chain B", city="Dallas", country="US"),
+        ),
+    )
+    business, _ = ingest_discovered(repo, [item])[0]
+
+    class FailingFetcher:
+        def fetch_site_outcome(self, url: str) -> FetchOutcome:
+            return FetchOutcome(pages=[], failures=[(url, "HTTP 503")])
+
+    repo.update_business(replace(business, source_url="https://research.example/url"))
+
+    research_business(
+        repo,
+        business.id,
+        Settings(cache_dir=str(tmp_path / "c")),
+        fetcher=FailingFetcher(),  # type: ignore[arg-type]
+    )
+
+    multi = [s for s in repo.signals_for(business.id) if s.key == "multiple_locations"]
+    assert len(multi) == 1
+    assert multi[0].source_url == ""
+    assert "2 locations" in multi[0].evidence
 
 
 def test_research_service_skips_business_without_website(db, tmp_path) -> None:
@@ -257,51 +419,3 @@ def test_negation_guard_ignores_negation_outside_window() -> None:
     text = "We never did. " + "z " * 40 + "Book online with our system."
     keys = {s.key for s in extract_signals(rules, text, source_url="u")}
     assert "online_booking" in keys
-
-
-def test_metadata_signals_normalizes_category_alias() -> None:
-    from app.config.defaults import load_categories
-
-    business = Business(name="MedSpa One", city="Austin", country="US", category="MedSpa")
-    signals = metadata_signals(business, [], categories_config=load_categories())
-    keys = {s.key for s in signals}
-    assert "appointment_based" in keys
-
-
-def test_research_service_normalizes_category_alias(db, tmp_path) -> None:
-    from app.config.settings import Settings
-    from app.research.fetcher import FetchedPage
-    from app.research.service import research_business
-
-    repo = Repository(db)
-    business, _ = repo.upsert_business(
-        Business(
-            name="MedSpa One",
-            website="https://med.example/",
-            city="Austin",
-            country="US",
-            category="MedSpa",
-        )
-    )
-
-    class StubFetcher:
-        def fetch_site(self, url: str) -> list:
-            return [
-                FetchedPage(
-                    url=url,
-                    status=200,
-                    text="Welcome to our site.",
-                    html="<html></html>",
-                    fetched_at="2026-10-07T00:00:00+00:00",
-                )
-            ]
-
-    result = research_business(
-        repo,
-        business.id,
-        Settings(cache_dir=str(tmp_path / "c")),
-        fetcher=StubFetcher(),  # type: ignore[arg-type]
-    )
-    assert result.pages_fetched == 1
-    keys = {s.key for s in repo.signals_for(business.id)}
-    assert "appointment_based" in keys

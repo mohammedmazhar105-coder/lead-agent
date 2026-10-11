@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
 from app.database.repository import Repository, utc_now
+from app.extraction.extractor import metadata_signals
 from app.models import Business, Location, SourceRecord
 
 
@@ -80,6 +81,10 @@ def ingest_discovered(
 
     Returns ``(business, created)`` per input item. Locations are attached the
     first time a business is seen (or when a stored business has none yet).
+    Discovery-implied metadata signals are recorded here so they survive even
+    when website research is skipped or fails; duplicates are ignored per
+    ``(business_id, key)`` so a changed discovery source URL cannot create a
+    second metadata row.
     """
     results: list[tuple[Business, bool]] = []
     for item in discovered:
@@ -111,6 +116,8 @@ def ingest_discovered(
                     for loc in locations
                 ],
             )
+        for signal in metadata_signals(business, repository.locations_for(business.id)):
+            repository.add_metadata_signal_ex(signal)
         if created:
             repository.add_source(
                 SourceRecord(

@@ -113,7 +113,7 @@ def test_build_lead_rows_without_score(db) -> None:
     assert rows[0]["score"] == ""
     assert rows[0]["classification"] == ""
     assert rows[0]["package"] == ""
-    assert rows[0]["score_stale"] == ""
+    assert rows[0]["score_stale"] is None
 
 
 def test_build_lead_rows_reports_score_staleness(db) -> None:
@@ -177,10 +177,61 @@ def test_build_lead_rows_reports_score_staleness(db) -> None:
     )
 
     rows = {r["name"]: r for r in build_lead_rows(repo)}
-    assert rows["Fresh"]["score_stale"] == "false"
-    assert rows["Stale"]["score_stale"] == "true"
-    assert rows["Unscored"]["score_stale"] == ""
+    assert rows["Fresh"]["score_stale"] is False
+    assert rows["Stale"]["score_stale"] is True
+    assert rows["Unscored"]["score_stale"] is None
+    assert type(rows["Fresh"]["score_stale"]) is bool
     assert "score_stale" in ROW_COLUMNS
+
+
+def test_export_json_serializes_score_stale_as_boolean(db, tmp_path) -> None:
+    repo = Repository(db)
+    fresh, _ = repo.upsert_business(
+        Business(name="Fresh", city="Austin", country="US", category="spa")
+    )
+    repo.upsert_business(Business(name="Unscored", city="Denver", country="US", category="spa"))
+    repo.save_score(
+        LeadScore(
+            business_id=fresh.id,
+            total=50,
+            classification=Classification.POSSIBLE,
+            fit=15,
+            complexity=10,
+            automation=15,
+            buying=10,
+            scored_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    loaded = json.loads(
+        export_json(build_lead_rows(repo), tmp_path / "leads.json").read_text(encoding="utf-8")
+    )
+    rows = {r["name"]: r for r in loaded}
+    assert rows["Fresh"]["score_stale"] is False
+    assert type(rows["Fresh"]["score_stale"]) is bool
+    assert rows["Unscored"]["score_stale"] is None
+
+
+def test_export_csv_serializes_score_stale_lowercase(db, tmp_path) -> None:
+    repo = Repository(db)
+    fresh, _ = repo.upsert_business(
+        Business(name="Fresh", city="Austin", country="US", category="spa")
+    )
+    repo.save_score(
+        LeadScore(
+            business_id=fresh.id,
+            total=50,
+            classification=Classification.POSSIBLE,
+            fit=15,
+            complexity=10,
+            automation=15,
+            buying=10,
+            scored_at="2026-10-07T00:00:00+00:00",
+        )
+    )
+    path = export_csv(build_lead_rows(repo), tmp_path / "leads.csv")
+    with path.open(newline="", encoding="utf-8") as handle:
+        data = list(csv.DictReader(handle))
+    assert data[0]["score_stale"] == "false"
 
 
 def test_build_lead_rows_empty_db(db) -> None:

@@ -309,6 +309,31 @@ class Repository:
         assert row is not None
         return _row_to_signal(row), inserted
 
+    def add_metadata_signal_ex(self, signal: Signal) -> tuple[Signal, bool]:
+        """Insert a discovery metadata signal, idempotent per (business, key).
+
+        Metadata facts are business-level truths; their ``source_url`` is a
+        fallback from the discovery record and may change between runs. Dedupe
+        on the fact itself instead of ``(business_id, key, source_url)`` so a
+        changed source URL cannot create a second row for the same fact, and
+        preserve the first stored provenance (source_url, evidence, ...).
+
+        Ordinary website-derived signals keep their existing
+        ``(business_id, key, source_url)`` conflict semantics via
+        :meth:`add_signal_ex`, so distinct source URLs remain distinct rows.
+        """
+        existing = self.connection.execute(
+            """
+            SELECT * FROM signals
+            WHERE business_id = ? AND key = ? AND source_type = 'discovery'
+            ORDER BY id LIMIT 1
+            """,
+            (signal.business_id, signal.key),
+        ).fetchone()
+        if existing is not None:
+            return _row_to_signal(existing), False
+        return self.add_signal_ex(signal)
+
     def signals_for(self, business_id: int) -> list[Signal]:
         rows = self.connection.execute(
             "SELECT * FROM signals WHERE business_id = ? ORDER BY id", (business_id,)

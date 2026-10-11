@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.config.defaults import load_categories, load_signal_rules
+from app.config.defaults import load_signal_rules
 from app.config.settings import Settings
 from app.database.repository import Repository, utc_now
 from app.extraction.extractor import extract_signals, metadata_signals
@@ -34,8 +34,10 @@ def research_business(
 ) -> ResearchResult:
     """Fetch the business website (bounded/robots-aware) and store signals.
 
-    Idempotent: duplicate (business, key, source_url) signals are ignored on
-    re-runs, so research can be repeated safely.
+    Idempotent: duplicate website signals are ignored via the
+    ``(business_id, key, source_url)`` conflict rule, and discovery metadata
+    signals dedupe per ``(business_id, key)``, so research can be repeated
+    safely even when a metadata source URL changes.
     """
     business = repository.get_business(business_id)
     if business is None:
@@ -80,9 +82,9 @@ def research_business(
             )
         )
 
-    signals = []
+    website_signals = []
     for page in pages:
-        signals.extend(
+        website_signals.extend(
             extract_signals(
                 rules,
                 page.text,
@@ -92,17 +94,15 @@ def research_business(
                 observed_at=observed,
             )
         )
-    signals.extend(
-        metadata_signals(
-            business,
-            repository.locations_for(business_id),
-            categories_config=load_categories(settings.categories_file or None),
-        )
-    )
+    metadata = metadata_signals(business, repository.locations_for(business_id))
 
     added = 0
-    for signal in signals:
+    for signal in website_signals:
         _, inserted = repository.add_signal_ex(signal)
+        if inserted:
+            added += 1
+    for signal in metadata:
+        _, inserted = repository.add_metadata_signal_ex(signal)
         if inserted:
             added += 1
 

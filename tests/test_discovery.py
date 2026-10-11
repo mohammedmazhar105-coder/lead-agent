@@ -156,3 +156,83 @@ def test_ingest_adds_default_location_when_none_supplied(tmp_path) -> None:
     assert len(locations) == 1
     assert locations[0].city == "Leeds"
     database.close()
+
+
+def test_ingest_records_metadata_signals_without_website(tmp_path) -> None:
+    from app.database.db import Database
+    from app.database.repository import Repository
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+    from app.models import Confidence, Location
+
+    database = Database(tmp_path / "meta.db")
+    database.initialize()
+    repo = Repository(database)
+    business, _ = ingest_discovered(
+        repo,
+        [
+            DiscoveredBusiness(
+                name="No Site Chain",
+                city="Austin",
+                country="US",
+                category="med spa",
+                source="fixture",
+                source_url="https://data.example/no-site",
+                locations=(
+                    Location(name="No Site Chain A", city="Austin", country="US"),
+                    Location(name="No Site Chain B", city="Dallas", country="US"),
+                ),
+            )
+        ],
+    )[0]
+    signals = repo.signals_for(business.id)
+    multi = [s for s in signals if s.key == "multiple_locations"]
+    assert len(multi) == 1
+    assert multi[0].confidence == Confidence.VERIFIED
+    assert "2" in multi[0].evidence
+    assert multi[0].source_url == "https://data.example/no-site"
+    database.close()
+
+
+def test_ingest_metadata_signals_are_idempotent(tmp_path) -> None:
+    from app.database.db import Database
+    from app.database.repository import Repository
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+    from app.models import Location
+
+    database = Database(tmp_path / "meta2.db")
+    database.initialize()
+    repo = Repository(database)
+    item = DiscoveredBusiness(
+        name="Repeat Chain",
+        city="Austin",
+        country="US",
+        category="spa",
+        source="fixture",
+        source_url="https://data.example/repeat",
+        locations=(
+            Location(name="Repeat A", city="Austin", country="US"),
+            Location(name="Repeat B", city="Austin", country="US"),
+        ),
+    )
+    ingest_discovered(repo, [item])
+    ingest_discovered(repo, [item])
+    business = repo.list_businesses()[0]
+    multi = [s for s in repo.signals_for(business.id) if s.key == "multiple_locations"]
+    assert len(multi) == 1
+    database.close()
+
+
+def test_ingest_single_location_records_no_metadata_signals(tmp_path) -> None:
+    from app.database.db import Database
+    from app.database.repository import Repository
+    from app.discovery.base import DiscoveredBusiness, ingest_discovered
+
+    database = Database(tmp_path / "meta3.db")
+    database.initialize()
+    repo = Repository(database)
+    business, _ = ingest_discovered(
+        repo,
+        [DiscoveredBusiness(name="Solo", city="Leeds", country="UK", source="fixture")],
+    )[0]
+    assert repo.signals_for(business.id) == []
+    database.close()

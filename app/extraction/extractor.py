@@ -10,7 +10,6 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from app.config.defaults import load_categories, normalize_category
 from app.database.repository import utc_now
 from app.models import Business, Confidence, Location, Signal, SignalCategory
 
@@ -82,34 +81,10 @@ def extract_signals(
 def metadata_signals(
     business: Business,
     locations: Sequence[Location],
-    *,
-    categories_config: dict[str, Any] | None = None,
 ) -> list[Signal]:
     """Verifiable facts implied by the discovery record itself."""
-    if categories_config is None:
-        categories_config = load_categories()
-    appointment_set = {
-        str(c).strip().lower()
-        for c in categories_config.get("target_categories", {}).get("exact", [])
-    }
     observed = utc_now()
     signals: list[Signal] = []
-
-    category = normalize_category(business.category or "", categories_config)
-    if category and category in appointment_set:
-        signals.append(
-            Signal(
-                business_id=business.id or 0,
-                category=SignalCategory.SCALE,
-                key="appointment_based",
-                value=business.category,
-                evidence=f"Category '{business.category}' is appointment-based",
-                confidence=Confidence.VERIFIED,
-                source_url=business.source_url,
-                source_type="discovery",
-                observed_at=observed,
-            )
-        )
 
     if len(locations) >= 2:
         signals.append(

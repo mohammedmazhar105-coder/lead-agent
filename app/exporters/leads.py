@@ -75,9 +75,7 @@ def build_lead_rows(repository: Repository, limit: int | None = None) -> list[di
                 "pain_points": len(opportunity.pain_points) if opportunity else 0,
                 "opportunities": len(opportunity.opportunities) if opportunity else 0,
                 "score_stale": (
-                    ("true" if repository.is_score_stale(business.id) else "false")
-                    if score
-                    else ""
+                    repository.is_score_stale(business.id) if score else None
                 ),
             }
         )

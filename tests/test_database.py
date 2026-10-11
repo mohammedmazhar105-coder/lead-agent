@@ -135,6 +135,75 @@ def test_sources_and_signals_roundtrip(db: Database) -> None:
     assert stored[0].source_url == "https://salon.example/book"
 
 
+def test_add_metadata_signal_dedupes_key_within_business(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Chain Spa", city="Dallas", country="US"))
+    assert business.id is not None
+
+    stored, inserted = repo.add_metadata_signal_ex(
+        Signal(
+            business_id=business.id,
+            category=SignalCategory.SCALE,
+            key="multiple_locations",
+            value="2",
+            evidence="2 locations recorded from fixtures",
+            confidence=Confidence.VERIFIED,
+            source_url="",
+            source_type="discovery",
+        )
+    )
+    assert inserted is True
+    assert stored.id is not None
+
+    again, reinserted = repo.add_metadata_signal_ex(
+        Signal(
+            business_id=business.id,
+            category=SignalCategory.SCALE,
+            key="multiple_locations",
+            value="2",
+            evidence="2 locations recorded from a second source",
+            confidence=Confidence.VERIFIED,
+            source_url="https://new.example/url",
+            source_type="discovery",
+        )
+    )
+    assert reinserted is False
+    assert again.id == stored.id
+    assert again.source_url == ""
+    assert again.evidence == "2 locations recorded from fixtures"
+    assert len(repo.signals_for(business.id)) == 1
+
+
+def test_website_signals_from_distinct_source_urls_are_kept(db: Database) -> None:
+    repo = Repository(db)
+    business, _ = repo.upsert_business(Business(name="Site Spa", city="Austin", country="US"))
+    assert business.id is not None
+
+    def add(url: str) -> tuple[Signal, bool]:
+        return repo.add_signal_ex(
+            Signal(
+                business_id=business.id,
+                category=SignalCategory.SCALE,
+                key="multiple_locations",
+                value="present",
+                evidence="Our locations page",
+                confidence=Confidence.VERIFIED,
+                source_url=url,
+                source_type="website",
+            )
+        )
+
+    _, first = add("https://a.example/")
+    _, second = add("https://b.example/")
+    _, duplicate = add("https://a.example/")
+
+    assert first is True
+    assert second is True
+    assert duplicate is False
+    row_sources = {s.source_url for s in repo.signals_for(business.id)}
+    assert row_sources == {"https://a.example/", "https://b.example/"}
+
+
 def test_lead_score_roundtrip(db: Database) -> None:
     repo = Repository(db)
     business, _ = repo.upsert_business(Business(name="Spa Co", city="Austin", country="US"))
