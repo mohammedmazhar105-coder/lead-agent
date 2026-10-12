@@ -28,6 +28,36 @@ app/
 ├── cli/
 │   ├── __init__.py
 │   └── main.py              # argparse parser, dispatch, one fn per command
+├── dashboard/               # Additive local web UI + JSON API (stdlib only)
+│   ├── __init__.py          # __version__
+│   ├── __main__.py          # python -m app.dashboard entrypoint + bind guard
+│   ├── config.py            # DashboardSettings.from_env, ANY_BIND_HOSTS
+│   ├── app.py               # DashboardApp: router, guards, sessions, jobs
+│   ├── server.py            # DashboardHTTPServer + CSP/security headers
+│   ├── http.py              # Request.build / Response
+│   ├── router.py            # Router / Route (regex {param} routing)
+│   ├── security.py          # password/session/CSRF/rate-limit/bind guard
+│   ├── engine.py            # open_engine: per-request WAL Repository
+│   ├── queries.py           # read-only parameterized SQL + MAX_PAGE_SIZE
+│   ├── services.py          # overview/business_list/business_detail/health/probe_ai
+│   ├── static.py            # StaticFiles, content_type_for, STATIC_DIR
+│   ├── json_utils.py        # to_jsonable (dataclass/enum/path → JSON)
+│   ├── jobs/
+│   │   ├── __init__.py
+│   │   ├── model.py         # Job, JobStatus
+│   │   ├── store.py         # JobStore (SQLite data/dashboard/jobs.db)
+│   │   ├── runner.py        # JobRunner, JobContext, JobFunc
+│   │   └── handlers.py      # make_handlers (discover/research/score/analyze)
+│   ├── handlers/
+│   │   ├── __init__.py      # register_routes
+│   │   ├── auth.py          # /api/auth/session|login|logout
+│   │   ├── data.py          # /api/health|overview|businesses|config|ai/status|providers
+│   │   ├── jobs.py          # /api/jobs, /api/jobs/{id}, /api/jobs/{id}/cancel
+│   │   └── actions.py       # /api/discovery|research|score|analyze, /api/export
+│   └── static/
+│       ├── index.html       # SPA shell (external script/link only)
+│       ├── styles.css       # design tokens (dark violet theme)
+│       └── app.js           # zero-build hash-router SPA
 ├── config/
 │   ├── __init__.py
 │   ├── settings.py          # Settings.from_env, load_dotenv (no override)
@@ -108,6 +138,7 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 | `app/opportunities/ai.py` | Optional AI boundary; capped at `INFERRED` |
 | `app/database/repository.py` | All SQL is parameterized here |
 | `app/database/schema.py` | Single source of truth for the DB schema |
+| `app/dashboard/security.py` | Sessions, CSRF and bind guard — dashboard auth-critical |
 | `app/config/defaults/*.json` | Tunables — edit here, not in code |
 
 ## Generated / Do Not Edit

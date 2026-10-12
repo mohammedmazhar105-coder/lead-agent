@@ -16,3 +16,4 @@ files = ["app"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 show_error_codes = true
+native_parser = false

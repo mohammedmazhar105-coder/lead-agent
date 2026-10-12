@@ -116,6 +116,36 @@ Details:
 - A failed business logs `analyze_failed ...` to stderr, remaining businesses
   still run, and the command exits 1 — never a silent fallback to rule output
 
+## Local dashboard (optional)
+
+A local web dashboard wraps the same engine — it does **not** replace or modify
+the CLI pipeline. It is stdlib-only (no FastAPI/Flask/uvicorn), uses a zero-build
+frontend (plain HTML/CSS/JS, no npm), and reuses the exact same discovery,
+research, scoring, analysis and export code paths.
+
+```powershell
+# binds to 127.0.0.1 by default and opens nothing to the public internet
+python -m app.dashboard
+```
+
+Behaviour and security:
+
+- **Loopback (default):** no password prompt; a session is created automatically,
+  but every state-changing request still requires a same-origin CSRF token.
+- **Non-loopback bind** (e.g. `--host 192.168.1.20`): a password hash must be
+  configured (`LEAD_AGENT_DASHBOARD_PASSWORD_HASH`), otherwise startup is refused.
+- **`0.0.0.0` / `::`** is refused unless `LEAD_AGENT_DASHBOARD_ALLOW_ANY_BIND=true`
+  **and** a password is set (loud warning otherwise). Never expose this to the
+  public internet.
+- Strict CSP (`default-src 'self'`); the SPA loads no inline scripts, styles or
+  event handlers.
+- Background jobs (bulk score/research/analyze, discovery) run in a separate
+  SQLite database at `data/dashboard/jobs.db`; the lead database is untouched.
+- AI analysis stays opt-in and local exactly as in the CLI (`LEAD_AGENT_AI_ENABLED`).
+
+See `docs/dashboard/ARCHITECTURE.md` for the full design (routing, security model,
+API surface, job model).
+
 ## Politeness / research ethics
 
 - `robots.txt` honored (`LEAD_AGENT_RESPECT_ROBOTS=true`)
@@ -144,10 +174,17 @@ Details:
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests/ -q                          # 314 tests
-.\.venv\Scripts\python.exe -m pytest tests/ -q --cov=app                # coverage
-.\.venv\Scripts\python.exe -m ruff check .                              # lint
+.\.venv\Scripts\python.exe -m pytest -q                                 # 448 tests
+.\.venv\Scripts\python.exe -m pytest -q --cov=app                       # coverage
+.\.venv\Scripts\ruff.exe check app tests                                # lint
 .\.venv\Scripts\python.exe -m mypy app                                  # types
+```
+
+Browser (Playwright) E2E tests live in `tests/e2e/` and run as part of the
+suite. They need the Chromium browser once:
+
+```powershell
+.\.venv\Scripts\playwright.exe install chromium
 ```
 
 Development follows TDD: each feature stage commits failing tests first
@@ -166,6 +203,9 @@ app/
   scoring/        # evidence-based scoring engine
   opportunities/  # packages, grounding, rule + AI analyzers
   exporters/      # lead rows → CSV / JSON
+  dashboard/      # local web dashboard (stdlib server + JSON API + SPA)
 examples/         # demo fixture for offline runs
 tests/            # unit + integration tests (TDD suites per stage)
+  dashboard/      # dashboard unit + HTTP integration tests
+  e2e/            # Playwright browser tests
 ```

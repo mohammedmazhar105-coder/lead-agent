@@ -173,6 +173,56 @@ package tier.
 
 ---
 
+## app.dashboard — Local web dashboard (additive operator surface)
+
+**Purpose**: A local, stdlib-only web dashboard (HTTP server + JSON API +
+zero-build SPA) over the existing engine. It reuses the engine services and
+never reimplements pipeline logic.
+
+**Location**: `app/dashboard/`
+
+**Key files**:
+- `__init__.py` — `__version__` (`"0.1.0"`).
+- `config.py` — `DashboardSettings.from_env`, `ANY_BIND_HOSTS`; bind/auth/session/job settings (all env-configurable).
+- `__main__.py` — `python -m app.dashboard` entrypoint: `_parse_args`, `build_settings`, `main` (bind guard → server → shutdown).
+- `app.py` — `DashboardApp` wiring router/security/jobs/static; `SESSION_COOKIE = "la_session"`; `guard(handler, csrf=...)`, `csrf_ok`, `handle`.
+- `server.py` — `DashboardHTTPServer` (`ThreadingHTTPServer`) + `_Handler` (`BaseHTTPRequestHandler`); sets CSP + security headers; maps unhandled errors to a generic 500.
+- `http.py` — `Request` (`Request.build`, query/cookie/JSON parsing), `Response` (`json` / `text` / `html` / `raw` / `error` / …).
+- `router.py` — `Router` / `Route` / `Handler`; regex `{param}` routing with 404/405 and a static-file fallback.
+- `security.py` — `hash_password` / `verify_password`, `constant_time_eq`, `Session` / `SessionStore`, `RateLimiter`, `BindGuardError` / `check_bind`, session cookie build/clear, `same_origin`.
+- `engine.py` — `open_engine(...)`: a fresh per-request `Repository` with WAL + `busy_timeout` (thread-safe; the engine is unchanged).
+- `queries.py` — dashboard read-only, parameterized SQL + `MAX_PAGE_SIZE` (writes never happen here).
+- `services.py` — view models `overview`, `business_list`, `business_detail`, `health`, `probe_ai` (lazily imports `requests` only inside `probe_ai`).
+- `static.py` — `StaticFiles`, `content_type_for`, `STATIC_DIR`; SPA fallback + traversal protection.
+- `json_utils.py` — `to_jsonable` (dataclass/enum/`Path` → JSON-safe).
+- `jobs/` — `model.py` (`Job`, `JobStatus`), `store.py` (`JobStore`, own SQLite DB at `data/dashboard/jobs.db`), `runner.py` (`JobRunner`, `JobContext`, `JobFunc`), `handlers.py` (`make_handlers`: discover/research/score/analyze wrappers over engine services), `__init__.py`.
+- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export); `__init__.py` exposes `register_routes`.
+- `static/` — `index.html` (SPA shell; external `<script>`/`<link>` only), `styles.css` (dark-violet design tokens), `app.js` (zero-build hash-router SPA).
+
+**API routes** (all JSON unless noted):
+- Auth — `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`.
+- Data (GET, protected, no CSRF) — `/api/health`, `/api/overview`, `/api/businesses`, `/api/businesses/{id}`, `/api/config`, `/api/ai/status`, `/api/providers`.
+- Jobs — `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`.
+- Actions (POST, protected + CSRF + same-origin) — `/api/discovery`, `/api/research`, `/api/score`, `/api/analyze`, `/api/businesses/{id}/score`, `/api/businesses/{id}/analyze`; plus `GET /api/export`.
+
+**Security**: stdlib session cookies + per-session CSRF. Loopback binds get a
+no-password auto-session (CSRF still enforced); non-loopback requires a
+password; `0.0.0.0`/`::` is refused unless explicitly allowed **and** a password
+is set. Strict CSP (`default-src 'self'`) means the frontend has no inline
+scripts/styles/handlers. GET is protected and needs no CSRF; POST needs CSRF +
+same-origin. Never expose on the public internet.
+
+**Notes**: Single-business score and rule-analyze run synchronously; AI analyze
+and all bulk operations submit background jobs (HTTP 202). Jobs persist in a
+separate SQLite DB (`data/dashboard/jobs.db`) so the engine schema is untouched.
+
+**Dependencies**: `app.config`, `app.database`, `app.discovery`, `app.research`,
+`app.scoring`, `app.opportunities`, `app.exporters`, `app.models`,
+`app.logging_utils`; stdlib `http.server`, `sqlite3`, `threading`. `requests` is
+imported lazily inside `probe_ai` only.
+
+---
+
 ## cross-cutting
 
 - `app/logging_utils.py` — `configure_logging(verbosity=0)`, `get_logger(name)`.
