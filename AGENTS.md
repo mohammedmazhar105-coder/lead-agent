@@ -28,6 +28,15 @@ research, scoring and export** for appointment-based businesses (US/UK). See
    output, not an intended result.
 5. Review the full diff (`git diff`) before committing.
 
+## Architecture map
+
+- Consult `docs/CODEMAPS/` (ARCHITECTURE / MODULES / FILES) before structural
+  work — a new provider, package, command, table, or cross-layer change — instead
+  of inferring behavior from filenames.
+- After such a change lands, refresh the codemaps with `/update-codemaps` and the
+  Archify diagram per `docs/TOOLING.md`. The `.archify/` render stays local and
+  is gitignored.
+
 ## Git
 
 - Never `git add .` / `git add -A`. Stage only intended files.

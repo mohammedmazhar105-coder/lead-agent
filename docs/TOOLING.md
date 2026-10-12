@@ -20,21 +20,26 @@ update check. `archify doctor` should report all `[ok]`.
 
 ```powershell
 $env:ARCHIFY_UPDATE_CHECK_DISABLED="1"
-$cli = "node .agents\skills\archify\bin\archify.mjs"
-$cand = ".archify\architecture-lead-agent-20261012-091403\candidate.json"
+$cliJs = ".agents\skills\archify\bin\archify.mjs"
+$repo  = (Get-Location).Path
+$cand  = ".archify\architecture-lead-agent-20261012-091403\candidate.json"
 
 # validate the spec (no browser)
-& $cli validate architecture $cand --repo-root C:\Users\fa479\lead-agent
+node $cliJs validate architecture $cand --repo-root $repo
 
 # validate + render + check + browser-check in one pass
-& $cli finalize architecture $cand `
+node $cliJs finalize architecture $cand `
     ".archify\architecture-lead-agent-20261012-091403\lead-agent-architecture.html" `
-    --json --repo-root C:\Users\fa479\lead-agent
+    --json --repo-root $repo
 
 # independent browser provenance check
-& $cli browser-check ".archify\architecture-lead-agent-20261012-091403\lead-agent-architecture.html" `
+node $cliJs browser-check ".archify\architecture-lead-agent-20261012-091403\lead-agent-architecture.html" `
     --json --require-provenance
 ```
+
+Note: invoke `node $cliJs ...` directly. PowerShell does not word-split a
+variable holding `"node script.mjs"`, so `& $cli validate ...` fails with
+`CommandNotFoundException`.
 
 **Key facts**:
 - `schemas/architecture.schema.json` requires `schema_version:1`,
