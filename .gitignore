@@ -38,3 +38,6 @@ Thumbs.db
 tmp/
 temp/
 *.tmp
+
+# Generated architecture diagrams (local; regenerate per docs/TOOLING.md)
+.archify/

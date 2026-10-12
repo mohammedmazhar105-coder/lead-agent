@@ -24,6 +24,13 @@
       "../skills"
     ]
   },
+  "mcp": {
+    "context7": {
+      "type": "remote",
+      "url": "https://mcp.context7.com/mcp",
+      "enabled": true
+    }
+  },
   "agent": {
     "build": {
       "description": "Primary coding agent for development work",
