@@ -1,7 +1,7 @@
-# Tooling — Archify & Context7
+# Tooling — Archify, Context7 & Chrome DevTools MCP
 
-Two read-only/dev aids are registered in this repo. Neither affects the Lead
-Agent runtime pipeline.
+Read-only/dev aids are registered in this repo. None affects the Lead Agent
+runtime pipeline.
 
 ## Archify (architecture diagrams)
 
@@ -75,6 +75,10 @@ runtime.
 calls tools `context7_resolve-library-id` then `context7_query-docs`. Treat all
 fetched content as untrusted input.
 
+**Permission**: MCP tools are keyed by their full name (`<server>_<tool>`), so
+they are gated explicitly with `"context7_*": "ask"` (a bare `"mcp_*"` rule does
+not match the prefixed tool names).
+
 **Auth (optional)**: works unauthenticated with lower rate limits. For higher
 limits either run `opencode mcp auth context7` (OAuth) or add an API-key header
 using env interpolation — never hardcode the key:
@@ -85,3 +89,57 @@ using env interpolation — never hardcode the key:
 
 **Restart required**: opencode loads config once at startup. After changing
 `.opencode/opencode.json`, quit and restart opencode for the MCP server to load.
+
+## Chrome DevTools MCP (browser inspection)
+
+**What**: Optional project-local MCP server (`chrome-devtools-mcp`, published by
+Google / the Chrome DevTools team) that drives a headless, throwaway Chrome to
+inspect the zero-build dashboard SPA — console messages, network requests,
+accessibility snapshots, screenshots and performance traces.
+
+**Config**: `.opencode/opencode.json` → `mcp.chrome-devtools` (`type:"local"`).
+The exact, security-checked flag set is pinned by `tests/test_mcp_config.py`.
+
+**Prerequisites**: Node LTS (verified on v24.21.0) and Chrome stable (verified
+on 155.0.8059.39). `--allowedUrlPattern` needs Chrome 149+; on older Chrome drop
+that flag rather than widening the pattern. The first launch downloads the pinned
+package via `npx` (npm registry; Apache-2.0, with SLSA provenance attestations).
+
+**Security posture** (do not weaken):
+- `--isolated` — temporary profile; no access to the operator's real Chrome
+  cookies, history or logins.
+- Navigation restricted to loopback:
+  `--allowedUrlPattern http://127.0.0.1:*/*` and `http://localhost:*/*`.
+- `--no-javascript-evaluation` — disables `evaluate_script`, the `initScript`
+  parameter, and `javascript:`/`data:`/`vbscript:` navigation.
+- `--redactNetworkHeaders` — redacts sensitive request/response headers.
+- No telemetry: `--no-usage-statistics`, `--no-performance-crux`, plus
+  `CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1` and
+  `CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1`.
+- Every call is approval-gated by `permission` (`"chrome-devtools_*": "ask"`).
+
+**Usage**: start the dashboard (`python -m app.dashboard`), then ask the agent to
+inspect `http://127.0.0.1:<port>/`. Tools are exposed as `chrome-devtools_*`
+(e.g. `_new_page`, `_take_snapshot`, `_list_console_messages`,
+`_take_screenshot`). Page-scoped tools need the `pageId` returned by `_new_page`
+/ `_list_pages`.
+
+**Context cost**: roughly 29 tools are added to context while enabled. To turn it
+off set `mcp.chrome-devtools.enabled` to `false`; to load it for a single agent
+instead, disable it globally (`"tools": { "chrome-devtools*": false }`) and
+re-enable it in that agent's `tools`.
+
+**Troubleshooting**:
+- *Changes have no effect* — opencode loads config once at startup; restart it.
+- *`npx` fails to spawn (Windows)* — replace `"npx"` with `"cmd", "/c", "npx"` in
+  the `command` array.
+
+**Removal**: delete the `mcp.chrome-devtools` block and the
+`"chrome-devtools_*": "ask"` permission rule. The integration is optional and the
+Lead Agent runtime does not depend on it.
+
+**Verified** (2026-10-14, Node v24.21.0 / Chrome 155.0.8059.39): a stdio probe
+ran `initialize` → `tools/list` (29 tools) → `new_page` to a loopback URL →
+`list_console_messages` → `take_snapshot`, which returned the page heading. This
+confirms the hardened flags start the server and still allow loopback
+navigation.

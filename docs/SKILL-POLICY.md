@@ -57,3 +57,23 @@ first.
 - `AGENTS.md` points at the invariants skill and the `permission.skill` policy.
 
 Run it with `.\.venv\Scripts\python.exe -m pytest tests/test_project_policy.py`.
+
+## Architecture assessment (Oct 2026)
+
+Reviewed during the architecture & skills pass; **no structural change was made**
+because the evidence did not justify one:
+
+- **No classifier/runtime added.** Skill precedence is already handled by the
+  enforced deny list plus the always-loaded invariants skill. A router or
+  classifier would add moving parts without closing a real gap.
+- **Discovery stays on demand.** The shared `skills/` library is reachable via
+  `skills.paths`; skills load when the `skill` tool is invoked, not all at once.
+  Only the explicit `instructions` list is always in context.
+- **MCP tools are tools, not skills.** They are neither gated by
+  `permission.skill` nor discovered as skills; they are gated separately by their
+  full tool name (`<server>_<tool>`) in the top-level `permission` map — e.g.
+  `"chrome-devtools_*"` and `"context7_*"`. See `docs/TOOLING.md`.
+
+Conflicts continue to resolve in favour of the project invariants; add a skill to
+the deny list (and to `tests/test_project_policy.py`) only when a concrete
+conflict exists.

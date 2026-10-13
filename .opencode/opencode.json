@@ -30,6 +30,30 @@
       "type": "remote",
       "url": "https://mcp.context7.com/mcp",
       "enabled": true
+    },
+    "chrome-devtools": {
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "chrome-devtools-mcp@1.10.1",
+        "--isolated",
+        "--headless",
+        "--no-usage-statistics",
+        "--no-performance-crux",
+        "--no-javascript-evaluation",
+        "--redactNetworkHeaders",
+        "--allowedUrlPattern",
+        "http://127.0.0.1:*/*",
+        "--allowedUrlPattern",
+        "http://localhost:*/*"
+      ],
+      "environment": {
+        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1",
+        "CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS": "1"
+      },
+      "enabled": true,
+      "timeout": 20000
     }
   },
   "agent": {
@@ -454,6 +478,8 @@
   },
   "permission": {
     "mcp_*": "ask",
+    "chrome-devtools_*": "ask",
+    "context7_*": "ask",
     "skill": {
       "*": "allow",
       "lead-intelligence": "deny",

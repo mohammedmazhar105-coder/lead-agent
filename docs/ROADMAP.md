@@ -5,7 +5,9 @@ architecture docs in `docs/CODEMAPS/` and the invariants in
 `.opencode/skills/lead-agent-invariants/SKILL.md`.
 
 Everything here is **planned or in progress**, not a capability the tool already
-has. Nothing in the "Candidate integrations" section is installed or enabled.
+has, except rows explicitly marked *Adopted*. The Chrome DevTools MCP dev aid is
+the only candidate adopted so far (see `docs/TOOLING.md`); the rest are not
+installed.
 
 ## Current state
 
@@ -29,6 +31,20 @@ has. Nothing in the "Candidate integrations" section is installed or enabled.
   newer code.
 - Documentation drift fixes (README title/intro, `AGENTS.md`, `docs/CODEMAPS/`)
   and this roadmap.
+
+## Recently landed (architecture & skills pass)
+
+- **Chrome DevTools MCP** (optional dev aid): a hardened, loopback-only,
+  approval-gated local MCP server for inspecting the dashboard SPA in a
+  throwaway Chrome profile. Guard tests in `tests/test_mcp_config.py`; setup,
+  security posture and removal documented in `docs/TOOLING.md`.
+- Corrected MCP approval gating: MCP tools are keyed as `<server>_<tool>`, so
+  `"context7_*"` / `"chrome-devtools_*": "ask"` were added (a bare `"mcp_*"` rule
+  does not match the prefixed tool names).
+- Skills architecture reviewed (see `docs/SKILL-POLICY.md`): no new
+  classifier/runtime is warranted — the existing enforced (deny list) +
+  instructed (invariants skill in `instructions`) layers already cover skill
+  precedence, and skills are discovered on demand rather than all loaded.
 
 ## Engineering backlog (ordered)
 
@@ -58,7 +74,7 @@ ungated sending — those conflict with the invariants regardless of convenience
 | Candidate | What it is | Fit for Lead Agent | Verdict |
 |-----------|------------|--------------------|---------|
 | Context7 | Docs MCP for library/API docs | Already integrated (`mcp.context7`) | In use |
-| Chrome DevTools MCP | Google's Chrome debugging/automation MCP | Could help debug the local dashboard SPA and E2E flows | Next candidate (local, low risk) |
+| Chrome DevTools MCP | Google's Chrome debugging/automation MCP | Debugs the zero-build dashboard SPA (console/network/a11y/perf) | **Adopted** — optional, hardened, approval-gated (`docs/TOOLING.md`) |
 | Graphify | On-device code knowledge-graph MCP (OSS `graphifyy` + hosted) | Small codebase; codemaps already cover structure. Hosted variant is an external service | Low priority; hosted rejected |
 | Ponytail | "Lazy senior dev" YAGNI ruleset (skill/MCP, MIT, local) | Overlaps `coding-standards`; marginal for this repo | Low priority |
 | AgentSkills | Skill packaging/spec concept | The repo already ships skills; nothing to add | No action |
@@ -67,8 +83,10 @@ ungated sending — those conflict with the invariants regardless of convenience
 | Supabase MCP | MCP for Supabase projects | Project is local SQLite; no Supabase | Deferred (not applicable) |
 | Vercel MCP | MCP for Vercel deployments | No hosted deployment | Deferred (not applicable) |
 
-Adoption order if pursued: **Chrome DevTools MCP** → reconsider **Graphify
-(local OSS only)**. All others are rejected or deferred for this project.
+Adoption status: **Chrome DevTools MCP** adopted (optional dev aid). Next to
+reconsider, only if justified: **Graphify (local OSS only)**. All others are
+rejected or deferred for this project. The rest of the candidate list was
+re-reviewed this pass and is unchanged (none met the local/free-API bar).
 
 ## Explicit non-goals
 
