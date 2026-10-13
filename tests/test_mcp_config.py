@@ -1,8 +1,9 @@
-"""Guardrails for the optional Chrome DevTools MCP dev tool.
+"""Guardrails for the optional MCP dev tools (Chrome DevTools + Context7).
 
-These tests pin the security posture of the project-local MCP integration so it
-cannot be silently weakened (telemetry re-enabled, browser navigation widened
-beyond loopback, the approval gate removed, or the package version floated).
+These tests pin the security posture of the project-local MCP integrations so
+they cannot be silently weakened: telemetry re-enabled, browser navigation
+widened beyond loopback, the package version floated, the approval gate removed,
+or Context7 (a remote docs service) widened beyond its least-privilege scope.
 They read configuration directly (no app imports, no network) so they stay fast
 and dependency-free.
 """
@@ -16,6 +17,7 @@ CONFIG_PATH = ROOT / ".opencode" / "opencode.json"
 SERVER = "chrome-devtools"
 PINNED_PACKAGE = "chrome-devtools-mcp@1.10.1"
 LOOPBACK_PATTERN_PREFIXES = ("http://127.0.0.1:", "http://localhost:")
+CONTEXT7 = "context7"
 
 
 def _config() -> dict:
@@ -91,5 +93,35 @@ def test_telemetry_is_disabled_via_environment():
 
 def test_known_mcp_servers_are_approval_gated():
     permission = _config()["permission"]
-    for server in ("context7", SERVER):
+    for server in (CONTEXT7, SERVER):
         assert permission.get(f"{server}_*") in {"ask", "deny"}, server
+
+
+def _context7() -> dict:
+    return _config()["mcp"][CONTEXT7]
+
+
+def test_context7_is_remote_over_https():
+    entry = _context7()
+    assert entry["type"] == "remote"
+    url = entry["url"]
+    assert url.startswith("https://"), url
+    assert not url.startswith("http://"), url
+
+
+def test_context7_tools_are_disabled_globally():
+    assert _config().get("tools", {}).get(f"{CONTEXT7}_*") is False
+
+
+def test_context7_is_scoped_to_the_docs_lookup_agent_only():
+    enabled = [
+        name
+        for name, agent in _config()["agent"].items()
+        if agent.get("tools", {}).get(f"{CONTEXT7}_*") is True
+    ]
+    assert enabled == ["docs-lookup"], enabled
+
+
+def test_context7_credentials_are_not_hardcoded():
+    for key, value in _context7().get("headers", {}).items():
+        assert "{env:" in value, f"{key} must use env interpolation, not a literal"

@@ -5,9 +5,9 @@ architecture docs in `docs/CODEMAPS/` and the invariants in
 `.opencode/skills/lead-agent-invariants/SKILL.md`.
 
 Everything here is **planned or in progress**, not a capability the tool already
-has, except rows explicitly marked *Adopted*. The Chrome DevTools MCP dev aid is
-the only candidate adopted so far (see `docs/TOOLING.md`); the rest are not
-installed.
+has, except rows marked *Adopted* / *In use*. Two dev aids are adopted: Context7
+(scoped to the `docs-lookup` subagent) and the Chrome DevTools MCP; the rest are
+not installed. See `docs/TOOLING.md`.
 
 ## Current state
 
@@ -45,6 +45,12 @@ installed.
   classifier/runtime is warranted — the existing enforced (deny list) +
   instructed (invariants skill in `instructions`) layers already cover skill
   precedence, and skills are discovered on demand rather than all loaded.
+- **Context7 least-privilege scoping**: the remote docs MCP is now disabled
+  globally (`tools: {"context7_*": false}`) and re-enabled only for the
+  `docs-lookup` subagent, so no other agent carries its tools in context. Guard
+  tests added in `tests/test_mcp_config.py`; documented in `docs/TOOLING.md`.
+- **Candidate re-review** (Graphify, AgentSkills, Memanto, Ponytail,
+  Agent-Reach): verdicts below; none installed.
 
 ## Engineering backlog (ordered)
 
@@ -73,7 +79,7 @@ ungated sending — those conflict with the invariants regardless of convenience
 
 | Candidate | What it is | Fit for Lead Agent | Verdict |
 |-----------|------------|--------------------|---------|
-| Context7 | Docs MCP for library/API docs | Already integrated (`mcp.context7`) | In use |
+| Context7 | Remote docs MCP for library/API docs | Free, current docs for the repo's dependencies; consumed by the `docs-lookup` subagent | **In use** — scoped to `docs-lookup` (least privilege) |
 | Chrome DevTools MCP | Google's Chrome debugging/automation MCP | Debugs the zero-build dashboard SPA (console/network/a11y/perf) | **Adopted** — optional, hardened, approval-gated (`docs/TOOLING.md`) |
 | Graphify | On-device code knowledge-graph MCP (OSS `graphifyy` + hosted) | Small codebase; codemaps already cover structure. Hosted variant is an external service | Low priority; hosted rejected |
 | Ponytail | "Lazy senior dev" YAGNI ruleset (skill/MCP, MIT, local) | Overlaps `coding-standards`; marginal for this repo | Low priority |
@@ -83,10 +89,28 @@ ungated sending — those conflict with the invariants regardless of convenience
 | Supabase MCP | MCP for Supabase projects | Project is local SQLite; no Supabase | Deferred (not applicable) |
 | Vercel MCP | MCP for Vercel deployments | No hosted deployment | Deferred (not applicable) |
 
-Adoption status: **Chrome DevTools MCP** adopted (optional dev aid). Next to
-reconsider, only if justified: **Graphify (local OSS only)**. All others are
-rejected or deferred for this project. The rest of the candidate list was
-re-reviewed this pass and is unchanged (none met the local/free-API bar).
+Adoption status: **Context7** (in use, least-privilege scope) and **Chrome
+DevTools MCP** (optional dev aid) are the adopted tools. The five named
+candidates were re-reviewed this pass and are unchanged:
+
+- **Graphify** (MIT; local tree-sitter graph — the code path never leaves the
+  machine) — possible but marginal: the codemaps already cover a small codebase.
+  The hosted console (`app.graphify.net`, API key) is an external service and
+  stays rejected. Low priority; local OSS only if ever pursued.
+- **AgentSkills** — skill packaging/spec concept: the repo already ships skills;
+  nothing to add. No action.
+- **Memanto** (OSS) — agent-memory MCP/CLI. The MCP path and hosted backend need
+  a Moorcheh (`MOORCHEH_API_KEY`) cloud key; an on-prem Docker backend exists but
+  adds infrastructure for no current need. Stays rejected/deferred (external
+  service on the supported path).
+- **Ponytail** (MIT; purely local ruleset, no service) — a "lazy senior dev"
+  YAGNI ladder; overlaps `coding-standards` and the invariants' simplicity
+  stance. Marginal → low priority.
+- **Agent-Reach** (MIT) — internet/social access CLI + MCP (Twitter/X, Reddit,
+  YouTube, LinkedIn … via cookies/login sessions + Exa): harvesting/scraping of
+  social platforms, so it stays rejected.
+
+None were installed.
 
 ## Explicit non-goals
 

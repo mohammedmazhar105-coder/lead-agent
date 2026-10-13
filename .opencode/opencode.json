@@ -56,6 +56,9 @@
       "timeout": 20000
     }
   },
+  "tools": {
+    "context7_*": false
+  },
   "agent": {
     "build": {
       "description": "Primary coding agent for development work",
@@ -230,7 +233,8 @@
         "read": true,
         "bash": true,
         "write": false,
-        "edit": false
+        "edit": false,
+        "context7_*": true
       }
     },
     "harness-optimizer": {

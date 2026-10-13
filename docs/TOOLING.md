@@ -87,6 +87,24 @@ using env interpolation — never hardcode the key:
 "headers": { "CONTEXT7_API_KEY": "{env:CONTEXT7_API_KEY}" }
 ```
 
+**Least privilege (project-scoped)**: Context7 is the one MCP server that reaches
+an external service, so it is disabled for every agent by default through the
+top-level `tools` map (`"context7_*": false`) and re-enabled only in the
+`docs-lookup` subagent (`agent.docs-lookup.tools["context7_*"] = true`). No other
+agent carries Context7's tools in context. Because an agent `tools: true` entry is
+equivalent to an allow permission, calls from `docs-lookup` do not prompt; the
+global `"context7_*": "ask"` stays as the safe default for any other surface.
+Guard tests: `tests/test_mcp_config.py`.
+
+**Use it**: `@docs-lookup <library question>` (or add "use context7" to a prompt
+the subagent handles).
+
+**Removal**: delete the `mcp.context7` block, the `"context7_*": false` entry in
+the top-level `tools` map, the `"context7_*": true` entry in
+`agent.docs-lookup.tools`, and the `"context7_*": "ask"` permission rule. The
+`docs-lookup` agent can stay (it degrades to answering from memory) or be removed
+with the integration.
+
 **Restart required**: opencode loads config once at startup. After changing
 `.opencode/opencode.json`, quit and restart opencode for the MCP server to load.
 
