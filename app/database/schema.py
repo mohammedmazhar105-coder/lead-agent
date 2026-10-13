@@ -118,4 +118,100 @@ CREATE TABLE IF NOT EXISTS research_outcomes (
 );
 CREATE INDEX IF NOT EXISTS idx_research_outcomes_business
     ON research_outcomes(business_id);
+
+-- --- Outreach: email research, drafting, review/approval and sending -------
+-- Draft-first by design: rows are created, reviewed and approved locally.
+-- Nothing here sends on its own; sending is an explicit, audited action that
+-- is disabled unless configured, and always records a send_attempt.
+
+CREATE TABLE IF NOT EXISTS outreach_campaigns (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL DEFAULT '',
+    goal          TEXT NOT NULL DEFAULT '',
+    offer         TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL CHECK (
+        status IN ('DRAFT','ACTIVE','PAUSED','COMPLETED','CANCELLED')),
+    sender_name   TEXT NOT NULL DEFAULT '',
+    sender_email  TEXT NOT NULL DEFAULT '',
+    reply_to      TEXT NOT NULL DEFAULT '',
+    daily_limit   INTEGER NOT NULL DEFAULT 0,
+    approved      INTEGER NOT NULL DEFAULT 0,
+    approved_at   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS outreach_drafts (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id          INTEGER NOT NULL
+        REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
+    business_id          INTEGER NOT NULL
+        REFERENCES businesses(id) ON DELETE CASCADE,
+    recipient_email      TEXT NOT NULL DEFAULT '',
+    recipient_email_norm TEXT NOT NULL DEFAULT '',
+    recipient_source     TEXT NOT NULL DEFAULT '',
+    subject              TEXT NOT NULL DEFAULT '',
+    body                 TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL CHECK (
+        status IN ('DRAFT','QUEUED','APPROVED','REJECTED','SENT','FAILED',
+                   'SUPPRESSED','REPLIED','BOUNCED')),
+    model                TEXT NOT NULL DEFAULT '',
+    confidence           TEXT NOT NULL CHECK (
+        confidence IN ('VERIFIED','INFERRED','UNKNOWN')),
+    weakness_summary     TEXT NOT NULL DEFAULT '',
+    evidence_json        TEXT NOT NULL DEFAULT '[]',
+    validation_json      TEXT NOT NULL DEFAULT '[]',
+    ungrounded_json      TEXT NOT NULL DEFAULT '[]',
+    created_at           TEXT NOT NULL DEFAULT '',
+    updated_at           TEXT NOT NULL DEFAULT '',
+    approved_at          TEXT NOT NULL DEFAULT '',
+    sent_at              TEXT NOT NULL DEFAULT '',
+    edited_at            TEXT NOT NULL DEFAULT '',
+    queued_at            TEXT NOT NULL DEFAULT '',
+    replied_at           TEXT NOT NULL DEFAULT '',
+    bounced_at           TEXT NOT NULL DEFAULT '',
+    UNIQUE (campaign_id, business_id)
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_campaign
+    ON outreach_drafts(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_status
+    ON outreach_drafts(status);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_business
+    ON outreach_drafts(business_id);
+
+CREATE TABLE IF NOT EXISTS outreach_suppression (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_norm  TEXT NOT NULL UNIQUE,
+    reason      TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS outreach_send_attempts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id    INTEGER NOT NULL
+        REFERENCES outreach_drafts(id) ON DELETE CASCADE,
+    campaign_id INTEGER NOT NULL
+        REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
+    provider    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL CHECK (status IN ('SENT','FAILED','BLOCKED')),
+    message_id  TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_attempts_draft
+    ON outreach_send_attempts(draft_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_attempts_campaign
+    ON outreach_send_attempts(campaign_id, created_at);
+
+CREATE TABLE IF NOT EXISTS outreach_audit (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type  TEXT NOT NULL DEFAULT '',
+    entity_type TEXT NOT NULL DEFAULT '',
+    entity_id   INTEGER,
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_audit_entity
+    ON outreach_audit(entity_type, entity_id);
 """

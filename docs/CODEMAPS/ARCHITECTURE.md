@@ -3,8 +3,10 @@
 High-level overview of the Lead Agent system: a local, single-user Python/SQLite
 engine for B2B lead **discovery, research, scoring, analysis and export** for
 appointment-based businesses (US/UK). It is driven by a CLI and by an optional
-local web dashboard over the same engine. No messaging and no contact
-harvesting — everything runs on the operator's machine.
+local web dashboard over the same engine. No contact harvesting — everything
+runs on the operator's machine. The dashboard additionally exposes a
+**draft-first, opt-in outreach** workflow whose sending path is hard-disabled
+unless explicitly enabled and each campaign approved (see `app/outreach/`).
 
 For a visual render of this same system see the finalized Archify artifact at
 `.archify/architecture-lead-agent-20261012-091403/lead-agent-architecture.html`
@@ -39,7 +41,7 @@ pipeline.
 |-------|---------|----------------|
 | Entry point | `main.py` → `app/cli/main.py` | Parse args, wire services, run one command, map errors to exit codes |
 | Dashboard | `app/dashboard/` | Additive local web UI + JSON API over the same engine (stdlib HTTP server, sessions/CSRF, background jobs); never reimplements the pipeline |
-| Config | `app/config/` | Load environment settings and JSON defaults (scoring, packages, categories, signal rules, opportunities) |
+| Config | `app/config/` | Load environment settings and JSON defaults (scoring, packages, categories, signal rules, opportunities, outreach) |
 | Persistence | `app/database/` | SQLite schema, connection, dedup keys, parameterized repository |
 | Discovery | `app/discovery/` | Find businesses by area (Overpass/Nominatim) or fixtures; classify categories; ingest |
 | Research | `app/research/` | Polite website fetching (robots.txt, rate limit, SSRF guards), HTML text extraction |
@@ -47,6 +49,7 @@ pipeline.
 | Scoring | `app/scoring/` | Turn signals into facts, points and a classification with capped confidence |
 | Opportunities | `app/opportunities/` | Rules engine, optional local AI analysis, grounding validation, package selection |
 | Exporters | `app/exporters/` | Build lead rows and write CSV/JSON |
+| Outreach | `app/outreach/` | Draft-first email outreach: evidence-backed assessment, template/local-AI drafting, compliance footer, gated + audited sending (dashboard-facing) |
 | Contracts | `app/models.py` | Shared dataclasses and enums (Confidence, SignalCategory, Business, …) |
 
 ## Data Flow
@@ -73,7 +76,18 @@ pipeline.
    (`open_engine` + `queries`) or submits bulk work to `JobRunner`, whose job
    handlers call the same engine services (`ingest_discovered`,
    `research_business`, `score_business`, `analyze_business`, `build_lead_rows`
-   / `export_csv` / `export_json`). It never reimplements pipeline logic.
+   / `export_csv`     / `export_json`). It never reimplements pipeline logic.
+7. **outreach (opt-in, dashboard)** — `handlers/outreach.py` calls
+   `app.outreach.service`: `assess` derives evidence-backed weaknesses →
+   `generate_drafts` writes drafts (offline template or local Ollama; capped at
+   `INFERRED`) → operator edits/regenerates, sets a recipient and approves
+   (individually or in bulk), optionally queues → `send_campaign` appends the
+   compliance footer and delivers only when
+   `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` **and** the campaign is approved
+   and not paused/cancelled/completed, outside quiet hours, respecting per-day
+   and per-hour limits, pacing and suppression, with bounded retries; every
+   attempt is recorded. Sent drafts can be marked replied/bounced (suppressing
+   the address).
 
 ## Design Invariants
 
@@ -81,9 +95,14 @@ pipeline.
   at `INFERRED`. No invented facts. Flagged claims are never silently dropped.
 - **SSRF + politeness**: `app/research/fetcher.py` enforces SSRF protections and
   `robots.txt` handling — do not weaken these.
-- **No paid APIs / no outreach**: AI is optional and local/free only (e.g.
-  Ollama / OpenAI-compatible endpoint you host); AI is off by default and must
-  not be run over the whole dataset without confirming scope and cost.
+- **No paid APIs**: AI is optional and local/free only (e.g. Ollama /
+  OpenAI-compatible endpoint you host); AI is off by default and must not be run
+  over the whole dataset without confirming scope and cost.
+- **No contact harvesting; gated outreach**: recipients are always
+  operator-supplied. Sending is off by default and requires both
+  `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` and an approved campaign; the
+  default provider (`fake`) performs no network I/O. Do not weaken the
+  compliance/suppression checks in `app/outreach/`.
 - **Parameterized SQL only**: all repository access goes through
   `app/database/repository.py`.
 - **Deterministic extraction**: regex-based, first match per pattern, with a
@@ -96,6 +115,7 @@ pipeline.
 | Geocoding / search | Nominatim + Overpass API (`discovery/overpass.py`) | Retries 408/429/502/503/504 (max 3, 8s backoff) |
 | Target websites | `research/fetcher.py` | Identifying UA, crawl delay, same-host crawl, disk cache, injectable resolver |
 | Optional AI | `opportunities/ai.py` | OpenAI-compatible, disabled unless configured, local/free |
+| Email delivery (outreach) | `app/outreach/providers.py` | Default `fake` (no network); `smtp` only when configured **and** sending enabled + campaign approved. Never logs body/credentials. |
 | Browser (dashboard SPA) | `app/dashboard/static/` served by `app/dashboard/server.py` | Same-origin only; strict CSP `default-src 'self'` — no inline scripts/styles/handlers |
 | LAN clients | `app/dashboard/server.py` (`ThreadingHTTPServer`) | Loopback by default; non-loopback requires a password; `0.0.0.0`/`::` refused unless explicitly allowed |
 | Filesystem | `data/` (SQLite), reports/exports, `data/dashboard/jobs.db` | `data/` is user test output — never modify; the dashboard's job DB is additive under `data/dashboard/` |

@@ -1,0 +1,89 @@
+{
+  "weakness_rules": [
+    {
+      "signal_key": "call_to_book",
+      "label": "Phone-only booking",
+      "weakness": "Customers must phone in to book, so demand outside opening hours is lost",
+      "severity": "high"
+    },
+    {
+      "signal_key": "manual_booking_language",
+      "label": "Booking by DM or text",
+      "weakness": "Bookings arrive through DMs and texts, which are easy to miss and hard to track",
+      "severity": "high"
+    },
+    {
+      "signal_key": "contact_form",
+      "label": "Enquiry form only",
+      "weakness": "Enquiries land in a form with no instant confirmation or follow-up",
+      "severity": "medium"
+    },
+    {
+      "signal_key": "lead_capture",
+      "label": "Lead capture without follow-up",
+      "weakness": "Leads are captured but there is no automated follow-up to convert them",
+      "severity": "medium"
+    },
+    {
+      "signal_key": "faq_burden",
+      "label": "Repetitive questions",
+      "weakness": "Staff answer the same questions repeatedly instead of self-serve answers",
+      "severity": "low"
+    },
+    {
+      "signal_key": "manual_process",
+      "label": "Manual confirmation workflow",
+      "weakness": "Confirmations and reminders are handled manually, which is slow and error-prone",
+      "severity": "medium"
+    },
+    {
+      "signal_key": "review_operational_pain",
+      "label": "Operational pain in reviews",
+      "weakness": "Customer reviews mention long waits or unanswered contact attempts",
+      "severity": "high"
+    },
+    {
+      "signal_key": "multiple_locations",
+      "label": "Multiple locations",
+      "weakness": "Several locations must be coordinated without one shared scheduling view",
+      "severity": "medium"
+    }
+  ],
+  "eligibility": {
+    "min_total_score": 0,
+    "require_weakness": true,
+    "no_website_weakness": {
+      "label": "No website found",
+      "weakness": "No website was found, so customers cannot book or learn about services online",
+      "severity": "high"
+    }
+  },
+  "drafting": {
+    "max_subject_chars": 120,
+    "max_body_chars": 1800,
+    "min_body_chars": 120,
+    "tone": "professional, warm and concise",
+    "banned_phrases": [
+      "guaranteed",
+      "risk-free",
+      "act now",
+      "limited time offer",
+      "make money",
+      "100% free",
+      "no obligation",
+      "click here",
+      "dear sir or madam",
+      "to whom it may concern"
+    ],
+    "placeholders": ["{{", "}}", "[insert", "lorem ipsum"]
+  },
+  "compliance": {
+    "unsubscribe_placeholder": "{{unsubscribe_url}}",
+    "footer_lines": [
+      "You are receiving this because we believe our automation services may help your business.",
+      "If you would prefer not to hear from us, unsubscribe here: {{unsubscribe_url}}",
+      "Never miss a booking again."
+    ],
+    "max_subject_chars": 150
+  }
+}

@@ -349,4 +349,10 @@ class AIAnalyzer:
         return "\n".join(lines)
 
 
-__all__ = ["AIAnalyzer", "AiCallBudget"]
+# Public aliases so other modules (e.g. the outreach drafter) can reuse the
+# same tolerant JSON parsing and local-endpoint detection without duplicating
+# the logic or importing private names.
+parse_ai_json = _parse_ai_json
+is_local_endpoint = _is_local_endpoint
+
+__all__ = ["AIAnalyzer", "AiCallBudget", "is_local_endpoint", "parse_ai_json"]

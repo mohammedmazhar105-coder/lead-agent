@@ -1,0 +1,772 @@
+"""Outreach orchestration: assess -> draft -> review -> approve -> send.
+
+The flow is draft-first and audited. Sending is the only step with an external
+effect, and it refuses to run unless sending is explicitly enabled, the
+campaign has been approved, the recipient is not suppressed, the message is
+compliant and the daily limit has not been reached. Every attempt (including
+blocked and failed ones) is recorded.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
+
+from app.config.defaults import load_outreach
+from app.config.settings import Settings
+from app.database.repository import Repository, utc_now
+from app.models import Business
+from app.opportunities.analyze import build_context
+from app.outreach.compliance import (
+    append_footer,
+    build_unsubscribe_url,
+    check_compliance,
+    is_valid_email,
+    render_footer,
+)
+from app.outreach.drafting import (
+    DraftContent,
+    EmailDrafter,
+    render_template_draft,
+    validate_draft,
+)
+from app.outreach.eligibility import assess_prospect, summarize
+from app.outreach.models import (
+    Campaign,
+    CampaignStatus,
+    Draft,
+    DraftStatus,
+    EligibilityStatus,
+    ProspectAssessment,
+    SendAttempt,
+    SendStatus,
+)
+from app.outreach.providers import EmailProvider, OutgoingMessage, SendResult, build_provider
+from app.outreach.store import OutreachStore
+
+# Statuses a draft can be in when it is eligible to be sent. QUEUED rows were
+# explicitly queued by an operator; APPROVED rows are sent directly.
+_SENDABLE_STATUSES = (DraftStatus.APPROVED, DraftStatus.QUEUED)
+# Statuses that are final: a draft here is never sent or regenerated again.
+_TERMINAL_DRAFT_STATUSES = (
+    DraftStatus.SENT,
+    DraftStatus.REPLIED,
+    DraftStatus.BOUNCED,
+    DraftStatus.SUPPRESSED,
+)
+# Campaigns in these states are finished and cannot be revived or sent.
+_FINAL_CAMPAIGN_STATUSES = (CampaignStatus.COMPLETED, CampaignStatus.CANCELLED)
+
+
+def _resolve_timezone(name: str) -> tzinfo:
+    """Resolve a timezone name without requiring the IANA database.
+
+    Accepts ``UTC``/``GMT``, a numeric ``UTC±HH:MM`` offset, or an IANA name
+    (used only when ``zoneinfo`` can load it). Unknown zones fall back to UTC so
+    quiet-hours configuration never crashes a send.
+    """
+    text = (name or "UTC").strip()
+    if text.upper() in ("", "UTC", "GMT", "Z"):
+        return UTC
+    digits = text[3:] if text[:3].upper() == "UTC" else ""
+    if digits and len(digits) >= 2 and digits[0] in "+-":
+        sign = 1 if digits[0] == "+" else -1
+        body = digits[1:].replace(":", "")
+        if body.isdigit() and len(body) in (2, 4):
+            hours = int(body[:2])
+            minutes = int(body[2:]) if len(body) == 4 else 0
+            if hours <= 23 and minutes <= 59:
+                return timezone(sign * timedelta(hours=hours, minutes=minutes))
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo(text)
+    except Exception:  # noqa: BLE001 - unknown zone falls back to UTC
+        return UTC
+
+
+def _is_quiet_hours(now_iso: str, settings: Settings) -> bool:
+    start = settings.outreach_quiet_hours_start
+    end = settings.outreach_quiet_hours_end
+    if not (0 <= start <= 23 and 0 <= end <= 23) or start == end:
+        return False
+    try:
+        moment = datetime.fromisoformat(now_iso)
+    except ValueError:
+        moment = datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    hour = moment.astimezone(_resolve_timezone(settings.outreach_timezone)).hour
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+def _send_with_retry(
+    transport: EmailProvider,
+    message: OutgoingMessage,
+    settings: Settings,
+    sleep: Callable[[float], None],
+) -> SendResult:
+    """Send once, then retry only transient failures with bounded backoff.
+
+    Retries follow a FAILED attempt only, so a message is never delivered twice.
+    """
+    result = transport.send(message)
+    retries = 0
+    while (
+        result.status is SendStatus.FAILED
+        and result.retryable
+        and retries < max(0, settings.outreach_send_max_retries)
+    ):
+        delay = max(0.0, settings.outreach_retry_backoff_seconds) * (2**retries)
+        if delay:
+            sleep(delay)
+        retries += 1
+        result = transport.send(message)
+    return result
+
+
+
+def assess(repository: Repository, business_id: int, settings: Settings) -> ProspectAssessment:
+    """Assess one business for outreach eligibility."""
+    context = build_context(repository, business_id, settings)
+    return assess_prospect(
+        context.business,
+        context.score,
+        context.signals,
+        config=load_outreach(settings.outreach_file or None),
+    )
+
+
+def create_campaign(
+    store: OutreachStore,
+    *,
+    name: str,
+    goal: str = "",
+    offer: str = "",
+    sender_name: str = "",
+    sender_email: str = "",
+    reply_to: str = "",
+    daily_limit: int = 0,
+) -> Campaign:
+    campaign = Campaign(
+        name=name.strip(),
+        goal=goal.strip(),
+        offer=offer.strip(),
+        status=CampaignStatus.DRAFT,
+        sender_name=sender_name.strip(),
+        sender_email=sender_email.strip(),
+        reply_to=reply_to.strip(),
+        daily_limit=max(0, int(daily_limit)),
+    )
+    created = store.create_campaign(campaign)
+    assert created.id is not None
+    store.record_audit(
+        "campaign_created", entity_type="campaign", entity_id=created.id,
+        detail={"name": created.name},
+    )
+    return created
+
+
+def approve_campaign(store: OutreachStore, campaign_id: int) -> Campaign:
+    campaign = store.get_campaign(campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {campaign_id} not found")
+    approved = store.approve_campaign(campaign_id)
+    assert approved is not None
+    store.record_audit(
+        "campaign_approved", entity_type="campaign", entity_id=campaign_id,
+        detail={}, 
+    )
+    return approved
+
+
+def _draft_content(
+    settings: Settings,
+    business: Business,
+    assessment: ProspectAssessment,
+    campaign: Campaign,
+    signals: Sequence[object],
+    drafter: EmailDrafter | None,
+) -> DraftContent:
+    if settings.ai_enabled:
+        engine = drafter or EmailDrafter(settings)
+        return engine.draft(business, assessment, campaign, signals)  # type: ignore[arg-type]
+    return render_template_draft(business, assessment, campaign)
+
+
+def generate_drafts(
+    store: OutreachStore,
+    repository: Repository,
+    settings: Settings,
+    campaign_id: int,
+    business_ids: Sequence[int],
+    *,
+    recipients: Mapping[int, str] | None = None,
+    drafter: EmailDrafter | None = None,
+) -> list[Draft]:
+    """Draft one email per eligible business; ineligible ones are skipped."""
+    campaign = store.get_campaign(campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {campaign_id} not found")
+    config = load_outreach(settings.outreach_file or None)
+    recipient_map = recipients or {}
+    produced: list[Draft] = []
+    for business_id in business_ids:
+        context = build_context(repository, business_id, settings)
+        assessment = assess_prospect(
+            context.business, context.score, context.signals, config=config
+        )
+        if not assessment.eligible:
+            store.record_audit(
+                "draft_skipped", entity_type="business", entity_id=business_id,
+                detail={"campaign_id": campaign_id, "reasons": list(assessment.reasons)},
+            )
+            continue
+        content = _draft_content(
+            settings, context.business, assessment, campaign, context.signals, drafter
+        )
+        validation = validate_draft(
+            content,
+            business=context.business,
+            assessment=assessment,
+            campaign=campaign,
+            config=config,
+        )
+        email = recipient_map.get(business_id, "")
+        draft = Draft(
+            campaign_id=campaign_id,
+            business_id=business_id,
+            recipient_email=email.strip(),
+            recipient_source="manual" if email.strip() else "",
+            subject=content.subject,
+            body=content.body,
+            status=DraftStatus.DRAFT,
+            model=content.model,
+            confidence=content.confidence,
+            weakness_summary=summarize(assessment.weaknesses),
+            evidence=assessment.weaknesses,
+            validation=validation.problems,
+            ungrounded_claims=validation.ungrounded,
+        )
+        saved = store.upsert_draft(draft)
+        assert saved.id is not None
+        store.record_audit(
+            "draft_generated", entity_type="draft", entity_id=saved.id,
+            detail={
+                "campaign_id": campaign_id,
+                "business_id": business_id,
+                "model": saved.model,
+                "valid": validation.ok,
+            },
+        )
+        produced.append(saved)
+    return produced
+
+
+def approve_draft(store: OutreachStore, settings: Settings, draft_id: int) -> Draft:
+    """Approve a single draft for sending, refusing invalid/unsafe drafts."""
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    if draft.status not in (DraftStatus.DRAFT, DraftStatus.FAILED):
+        raise ValueError(f"draft {draft_id} cannot be approved from {str(draft.status)}")
+    if draft.validation:
+        raise ValueError("draft has validation problems; fix them before approving")
+    if not draft.recipient_email.strip():
+        raise ValueError("draft has no recipient email")
+    if not is_valid_email(draft.recipient_email):
+        raise ValueError("draft recipient email is not valid")
+    if store.is_suppressed(draft.recipient_email):
+        raise ValueError("draft recipient is suppressed")
+    approved = store.set_draft_status(
+        draft_id, DraftStatus.APPROVED, approved_at=utc_now()
+    )
+    assert approved is not None
+    store.record_audit(
+        "draft_approved", entity_type="draft", entity_id=draft_id, detail={}
+    )
+    return approved
+
+
+def reject_draft(store: OutreachStore, draft_id: int, *, reason: str = "") -> Draft:
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    rejected = store.set_draft_status(draft_id, DraftStatus.REJECTED)
+    assert rejected is not None
+    store.record_audit(
+        "draft_rejected", entity_type="draft", entity_id=draft_id,
+        detail={"reason": reason},
+    )
+    return rejected
+
+
+def _assessment_from_draft(draft: Draft) -> ProspectAssessment:
+    """Reconstruct the grounded assessment recorded with a draft.
+
+    Used to re-validate an edited draft against the same evidence it was written
+    from, without re-running research.
+    """
+    return ProspectAssessment(
+        business_id=draft.business_id or 0,
+        status=EligibilityStatus.ELIGIBLE,
+        eligible=True,
+        weaknesses=draft.evidence,
+        confidence=draft.confidence,
+    )
+
+
+def edit_draft(
+    store: OutreachStore,
+    repository: Repository,
+    settings: Settings,
+    draft_id: int,
+    *,
+    subject: str,
+    body: str,
+) -> Draft:
+    """Replace a draft's subject/body, re-validate it and send it back to review.
+
+    Editing clears any prior approval: an edited message must be approved again
+    before it can be sent. Validation problems are stored (not raised) so the
+    reviewer sees exactly what is wrong and approval later blocks.
+    """
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    if draft.status in _TERMINAL_DRAFT_STATUSES:
+        raise ValueError(f"draft {draft_id} cannot be edited from {str(draft.status)}")
+    business = repository.get_business(draft.business_id) if draft.business_id else None
+    if business is None:
+        raise ValueError("draft has no resolvable business")
+    campaign = store.get_campaign(draft.campaign_id or -1)
+    if campaign is None:
+        raise ValueError("draft has no resolvable campaign")
+    config = load_outreach(settings.outreach_file or None)
+    clean_subject = subject.strip()
+    clean_body = body.strip()
+    validation = validate_draft(
+        DraftContent(
+            subject=clean_subject,
+            body=clean_body,
+            model=draft.model,
+            confidence=draft.confidence,
+        ),
+        business=business,
+        assessment=_assessment_from_draft(draft),
+        campaign=campaign,
+        config=config,
+    )
+    updated = store.update_draft_content(
+        draft_id,
+        subject=clean_subject,
+        body=clean_body,
+        validation=validation.problems,
+        ungrounded=validation.ungrounded,
+        edited_at=utc_now(),
+    )
+    if updated is None:
+        raise LookupError(f"draft {draft_id} not found")
+    store.record_audit(
+        "draft_edited", entity_type="draft", entity_id=draft_id,
+        detail={"validation": list(validation.problems)},
+    )
+    return updated
+
+
+def regenerate_draft(
+    store: OutreachStore,
+    repository: Repository,
+    settings: Settings,
+    draft_id: int,
+    *,
+    drafter: EmailDrafter | None = None,
+) -> Draft:
+    """Regenerate a draft's content from the business's current evidence.
+
+    Terminal drafts are refused (never resurrect a sent/replied/bounced row).
+    """
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    if draft.status in _TERMINAL_DRAFT_STATUSES:
+        raise ValueError(f"draft {draft_id} cannot be regenerated from {str(draft.status)}")
+    if draft.business_id is None:
+        raise ValueError("draft has no business")
+    campaign = store.get_campaign(draft.campaign_id or -1)
+    if campaign is None:
+        raise ValueError("draft has no resolvable campaign")
+    config = load_outreach(settings.outreach_file or None)
+    context = build_context(repository, draft.business_id, settings)
+    assessment = assess_prospect(
+        context.business, context.score, context.signals, config=config
+    )
+    if not assessment.eligible:
+        raise ValueError("business is no longer eligible for outreach")
+    content = _draft_content(
+        settings, context.business, assessment, campaign, context.signals, drafter
+    )
+    validation = validate_draft(
+        content,
+        business=context.business,
+        assessment=assessment,
+        campaign=campaign,
+        config=config,
+    )
+    regenerated = Draft(
+        campaign_id=draft.campaign_id,
+        business_id=draft.business_id,
+        recipient_email=draft.recipient_email,
+        recipient_source=draft.recipient_source,
+        subject=content.subject,
+        body=content.body,
+        status=DraftStatus.DRAFT,
+        model=content.model,
+        confidence=content.confidence,
+        weakness_summary=summarize(assessment.weaknesses),
+        evidence=assessment.weaknesses,
+        validation=validation.problems,
+        ungrounded_claims=validation.ungrounded,
+        created_at=draft.created_at,
+    )
+    saved = store.upsert_draft(regenerated)
+    store.record_audit(
+        "draft_regenerated", entity_type="draft", entity_id=saved.id,
+        detail={"model": saved.model, "valid": validation.ok},
+    )
+    return saved
+
+
+def queue_campaign(store: OutreachStore, campaign_id: int) -> list[Draft]:
+    """Queue all approved drafts in a campaign for the next send batch."""
+    campaign = store.get_campaign(campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {campaign_id} not found")
+    if not campaign.approved:
+        raise ValueError("campaign must be approved before queueing drafts")
+    queued = store.queue_campaign(campaign_id)
+    store.record_audit(
+        "campaign_queued", entity_type="campaign", entity_id=campaign_id,
+        detail={"queued": len(queued)},
+    )
+    return queued
+
+
+def set_campaign_status(
+    store: OutreachStore, campaign_id: int, status: CampaignStatus
+) -> Campaign:
+    """Pause, resume, complete or cancel a campaign.
+
+    Final campaigns (completed/cancelled) cannot be revived, and a campaign can
+    never be pushed back to the pre-approval DRAFT state.
+    """
+    campaign = store.get_campaign(campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {campaign_id} not found")
+    if campaign.status in _FINAL_CAMPAIGN_STATUSES:
+        raise ValueError(f"campaign is {str(campaign.status)}; it cannot be changed")
+    if status in (CampaignStatus.DRAFT,):
+        raise ValueError("campaign cannot be set back to DRAFT")
+    updated = store.update_campaign_status(campaign_id, status)
+    assert updated is not None
+    store.record_audit(
+        "campaign_status_changed", entity_type="campaign", entity_id=campaign_id,
+        detail={"status": str(status)},
+    )
+    return updated
+
+
+def bulk_review(
+    store: OutreachStore,
+    settings: Settings,
+    draft_ids: Sequence[int],
+    *,
+    action: str,
+) -> list[dict[str, object]]:
+    """Approve or reject many drafts at once.
+
+    Each draft is handled independently and its outcome reported, so one bad
+    id does not stop the batch. This never sends anything: sending still
+    requires the campaign-level send action and all safety gates.
+    """
+    if action not in ("approve", "reject"):
+        raise ValueError("action must be 'approve' or 'reject'")
+    results: list[dict[str, object]] = []
+    for draft_id in draft_ids:
+        try:
+            if action == "approve":
+                draft = approve_draft(store, settings, draft_id)
+            else:
+                draft = reject_draft(store, draft_id)
+            results.append(
+                {"id": draft_id, "ok": True, "error": "", "status": str(draft.status)}
+            )
+        except LookupError:
+            results.append({"id": draft_id, "ok": False, "error": "not found", "status": ""})
+        except ValueError as exc:
+            results.append({"id": draft_id, "ok": False, "error": str(exc), "status": ""})
+    return results
+
+
+def mark_replied(store: OutreachStore, draft_id: int, *, note: str = "") -> Draft:
+    """Record that a prospect replied; this stops all further contact."""
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    if draft.status in (DraftStatus.REPLIED, DraftStatus.BOUNCED):
+        raise ValueError(f"draft {draft_id} is already {str(draft.status)}")
+    updated = store.set_draft_status(draft_id, DraftStatus.REPLIED, replied_at=utc_now())
+    assert updated is not None
+    if is_valid_email(draft.recipient_email):
+        store.add_suppression(draft.recipient_email, reason="replied", note=note)
+    store.record_audit(
+        "draft_replied", entity_type="draft", entity_id=draft_id, detail={"note": note}
+    )
+    return updated
+
+
+def mark_bounced(store: OutreachStore, draft_id: int, *, note: str = "") -> Draft:
+    """Record a permanent bounce; the address is suppressed from further sends."""
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    if draft.status in (DraftStatus.REPLIED, DraftStatus.BOUNCED):
+        raise ValueError(f"draft {draft_id} is already {str(draft.status)}")
+    updated = store.set_draft_status(draft_id, DraftStatus.BOUNCED, bounced_at=utc_now())
+    assert updated is not None
+    if is_valid_email(draft.recipient_email):
+        store.add_suppression(draft.recipient_email, reason="bounce", note=note)
+    store.record_audit(
+        "draft_bounced", entity_type="draft", entity_id=draft_id, detail={"note": note}
+    )
+    return updated
+
+
+def import_recipient(
+    store: OutreachStore, draft_id: int, email: str, *, source: str = "manual"
+) -> Draft:
+    """Attach a recipient address supplied by the operator (never harvested)."""
+    if not is_valid_email(email):
+        raise ValueError("recipient email is not valid")
+    updated = store.update_draft_recipient(draft_id, email, source)
+    if updated is None:
+        raise LookupError(f"draft {draft_id} not found")
+    store.record_audit(
+        "recipient_imported", entity_type="draft", entity_id=draft_id,
+        detail={"source": source},
+    )
+    return updated
+
+
+def compose_outgoing(settings: Settings, draft: Draft) -> tuple[OutgoingMessage, list[str]]:
+    """Compose the final message (with footer) and its compliance problems."""
+    config = load_outreach(settings.outreach_file or None)
+    unsubscribe_url = build_unsubscribe_url(
+        settings.outreach_unsubscribe_base_url, draft.recipient_email
+    )
+    footer = render_footer(
+        config=config,
+        sender_name=settings.outreach_sender_name,
+        sender_email=settings.outreach_sender_email,
+        physical_address=settings.outreach_physical_address,
+        unsubscribe_url=unsubscribe_url,
+    )
+    body = append_footer(draft.body, footer)
+    problems = check_compliance(
+        subject=draft.subject,
+        body=body,
+        sender_email=settings.outreach_sender_email,
+        physical_address=settings.outreach_physical_address,
+        unsubscribe_url=unsubscribe_url,
+        config=config,
+    )
+    message = OutgoingMessage(
+        sender_email=settings.outreach_sender_email,
+        to_email=draft.recipient_email,
+        subject=draft.subject,
+        body=body,
+        sender_name=settings.outreach_sender_name,
+        reply_to=settings.outreach_reply_to,
+    )
+    return message, problems
+
+
+def send_campaign(
+    store: OutreachStore,
+    settings: Settings,
+    campaign_id: int,
+    *,
+    provider: EmailProvider | None = None,
+    sleep: Callable[[float], None] | None = None,
+    now: str | None = None,
+) -> list[SendAttempt]:
+    """Send all approved/queued drafts in a campaign under strict safety gates.
+
+    Gates are applied in order: campaign approval, campaign state, time-zone
+    aware quiet hours, per-draft preflight (recipient/suppression), daily and
+    optional hourly caps, and compliance. Transient failures are retried a
+    bounded number of times. ``sleep`` and ``now`` are injectable so the whole
+    path is testable without waiting.
+    """
+    campaign = store.get_campaign(campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {campaign_id} not found")
+    if not campaign.approved:
+        raise ValueError("campaign must be approved before sending")
+    if campaign.status in (
+        CampaignStatus.CANCELLED,
+        CampaignStatus.PAUSED,
+        CampaignStatus.COMPLETED,
+    ):
+        raise ValueError(f"campaign is {str(campaign.status)}; sending is blocked")
+
+    now_iso = now or utc_now()
+    if _is_quiet_hours(now_iso, settings):
+        store.record_audit(
+            "send_blocked_quiet_hours", entity_type="campaign", entity_id=campaign_id,
+            detail={
+                "timezone": settings.outreach_timezone,
+                "start": settings.outreach_quiet_hours_start,
+                "end": settings.outreach_quiet_hours_end,
+            },
+        )
+        raise ValueError(
+            "quiet hours active "
+            f"({settings.outreach_timezone} {settings.outreach_quiet_hours_start:02d}-"
+            f"{settings.outreach_quiet_hours_end:02d}); sending is blocked"
+        )
+
+    transport = provider or build_provider(settings)
+    sending_enabled = settings.outreach_sending_enabled or (
+        provider is not None and transport.name != "smtp"
+    )
+    limit = campaign.daily_limit or settings.outreach_daily_limit
+    hourly_limit = settings.outreach_hourly_limit
+    day_prefix = now_iso[:10]
+    hour_prefix = now_iso[:13]
+    sent_today = store.count_sent_on(campaign_id, day_prefix)
+    sent_this_hour = (
+        store.count_sent_hour(campaign_id, hour_prefix) if hourly_limit > 0 else 0
+    )
+    sleep_fn: Callable[[float], None] = sleep or time.sleep
+    interval = max(0.0, settings.outreach_min_send_interval_seconds)
+
+    attempts: list[SendAttempt] = []
+    sends_this_run = 0
+    for draft in store.list_drafts(campaign_id=campaign_id, statuses=_SENDABLE_STATUSES):
+        assert draft.id is not None
+        if store.has_sent_attempt(draft.id):
+            store.record_audit(
+                "send_skipped_duplicate", entity_type="draft", entity_id=draft.id,
+                detail={"campaign_id": campaign_id},
+            )
+            continue
+        blocked = _preflight_block(store, settings, draft, sending_enabled)
+        if blocked is not None:
+            attempts.append(_record(store, draft, transport.name, SendStatus.BLOCKED, "", blocked))
+            continue
+        if sent_today >= limit:
+            attempts.append(
+                _record(
+                    store, draft, transport.name, SendStatus.BLOCKED, "",
+                    f"daily limit reached ({limit})",
+                )
+            )
+            continue
+        if hourly_limit > 0 and sent_this_hour >= hourly_limit:
+            attempts.append(
+                _record(
+                    store, draft, transport.name, SendStatus.BLOCKED, "",
+                    f"hourly limit reached ({hourly_limit})",
+                )
+            )
+            continue
+        message, problems = compose_outgoing(settings, draft)
+        if problems:
+            attempts.append(
+                _record(
+                    store, draft, transport.name, SendStatus.BLOCKED, "",
+                    "compliance: " + "; ".join(problems),
+                )
+            )
+            continue
+        if interval and sends_this_run > 0:
+            sleep_fn(interval)
+        result = _send_with_retry(transport, message, settings, sleep_fn)
+        sends_this_run += 1
+        attempt = _record(
+            store, draft, transport.name, result.status, result.message_id, result.error
+        )
+        if result.status is SendStatus.SENT:
+            store.set_draft_status(draft.id, DraftStatus.SENT, sent_at=utc_now())
+            sent_today += 1
+            sent_this_hour += 1
+        else:
+            store.set_draft_status(draft.id, DraftStatus.FAILED)
+        attempts.append(attempt)
+    return attempts
+
+
+def _preflight_block(
+    store: OutreachStore,
+    settings: Settings,
+    draft: Draft,
+    sending_enabled: bool,
+) -> str | None:
+    if not sending_enabled:
+        return "sending is disabled (set LEAD_AGENT_OUTREACH_SENDING_ENABLED=true)"
+    if not draft.recipient_email.strip():
+        return "draft has no recipient email"
+    if store.is_suppressed(draft.recipient_email):
+        if draft.id is not None:
+            store.set_draft_status(draft.id, DraftStatus.SUPPRESSED)
+        return "recipient is suppressed"
+    return None
+
+
+def _record(
+    store: OutreachStore,
+    draft: Draft,
+    provider: str,
+    status: SendStatus,
+    message_id: str,
+    error: str,
+) -> SendAttempt:
+    attempt = store.add_send_attempt(
+        SendAttempt(
+            draft_id=draft.id,
+            campaign_id=draft.campaign_id,
+            provider=provider,
+            status=status,
+            message_id=message_id,
+            error=error,
+        )
+    )
+    store.record_audit(
+        "send_attempt", entity_type="draft", entity_id=draft.id,
+        detail={"status": str(status), "provider": provider, "error": error},
+    )
+    return attempt
+
+
+__all__ = [
+    "approve_campaign",
+    "approve_draft",
+    "assess",
+    "bulk_review",
+    "compose_outgoing",
+    "create_campaign",
+    "edit_draft",
+    "generate_drafts",
+    "import_recipient",
+    "mark_bounced",
+    "mark_replied",
+    "queue_campaign",
+    "regenerate_draft",
+    "reject_draft",
+    "send_campaign",
+    "set_campaign_status",
+]

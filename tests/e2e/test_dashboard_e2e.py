@@ -15,7 +15,8 @@ from playwright.sync_api import Page, expect
 def test_auto_login_shell(page: Page, app_url: str) -> None:
     page.goto(app_url + "/")
     expect(page.locator("#topbar")).to_be_visible()
-    expect(page.locator("#nav a")).to_have_count(5)
+    expect(page.locator("#nav a")).to_have_count(7)
+    expect(page.locator("#nav a[data-view='exports']")).to_have_text("Exports")
     expect(page.locator("#health-text")).to_have_text("online", timeout=15000)
 
 
@@ -70,3 +71,46 @@ def test_export_csv_download(page: Page, app_url: str) -> None:
         page.get_by_role("link", name="Download CSV").click()
     download = info.value
     assert download.suggested_filename.endswith(".csv")
+
+
+def test_exports_view(page: Page, app_url: str) -> None:
+    page.goto(app_url + "/#/exports")
+    expect(page.get_by_role("heading", name="Exports")).to_be_visible()
+    expect(page.get_by_role("heading", name="Destination")).to_be_visible()
+    with page.expect_download() as info:
+        page.get_by_role("link", name="Download JSON").click()
+    download = info.value
+    assert download.suggested_filename.endswith(".json")
+
+
+def test_sidebar_shell(page: Page, app_url: str) -> None:
+    page.goto(app_url + "/")
+    sidebar = page.locator(".sidebar")
+    expect(sidebar).to_be_visible()
+    expect(sidebar.locator("#nav a")).to_have_count(7)
+    expect(sidebar.locator("#nav a svg")).to_have_count(7)
+    expect(sidebar.locator("#health-text")).to_have_text("online", timeout=15000)
+
+
+def test_outreach_view_and_create_campaign(page: Page, app_url: str) -> None:
+    page.goto(app_url + "/#/outreach")
+    expect(page.get_by_role("heading", name="Outreach")).to_be_visible()
+    expect(page.get_by_text("Sending disabled", exact=False)).to_be_visible()
+
+    page.get_by_placeholder("Campaign name").fill("E2E Spring Campaign")
+    page.get_by_role("button", name="Create campaign").click()
+    expect(page.locator(".toast .t-title")).to_have_text("Campaign created", timeout=15000)
+    expect(page.locator("table tbody tr", has_text="E2E Spring Campaign")).to_be_visible()
+
+
+def test_select_rows_and_score_selected(page: Page, app_url: str) -> None:
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto(app_url + "/#/prospects")
+    expect(page.locator("table tbody tr").first).to_contain_text("E2E Med Spa")
+
+    page.locator("table tbody .row-check").first.check()
+    expect(page.locator(".selection-bar .sel-info")).to_have_text("1 selected")
+
+    page.get_by_role("button", name="Score selected").click()
+    expect(page).to_have_url(re.compile(r"#/jobs"))
+    expect(page.locator(".job-row .job-type").first).to_contain_text("score", timeout=15000)

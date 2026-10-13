@@ -151,6 +151,7 @@ async function boot() {
 }
 
 function enterApp() {
+  document.body.classList.add("authed");
   document.getElementById("topbar").hidden = false;
   startHealth();
   if (!location.hash) location.hash = "#/overview";
@@ -166,6 +167,7 @@ function stopTimers() {
 
 function showLogin(message) {
   stopTimers();
+  document.body.classList.remove("authed");
   document.getElementById("topbar").hidden = true;
   const host = main();
   clear(host);
@@ -237,6 +239,8 @@ function route() {
   else if (view === "prospects") renderProspects();
   else if (view === "discover") renderDiscover();
   else if (view === "jobs") renderJobs();
+  else if (view === "exports") renderExports();
+  else if (view === "outreach") renderOutreach();
   else if (view === "settings") renderSettings();
   else renderOverview();
 }
@@ -259,6 +263,17 @@ function page(title, subtitle) {
   return body;
 }
 
+function errorState(message, retry) {
+  return el("div", { class: "card error-state" },
+    el("span", { class: "err-mark", text: "!" }),
+    el("div", { class: "grow" },
+      el("div", { text: "Something went wrong." }),
+      el("p", { class: "subtle", text: message || "" })
+    ),
+    retry ? el("button", { class: "btn", text: "Retry", onClick: retry }) : null
+  );
+}
+
 /* --- overview ----------------------------------------------------- */
 
 async function renderOverview() {
@@ -266,7 +281,7 @@ async function renderOverview() {
   body.appendChild(el("div", { class: "empty" }, el("span", { class: "spin" }), " Loading…"));
   let data;
   try { data = await api("GET", "/api/overview"); }
-  catch (err) { body.replaceChildren(el("div", { class: "card" }, el("p", { text: err.message }))); return; }
+  catch (err) { body.replaceChildren(errorState(err.message, renderOverview)); return; }
 
   const c = data.counts;
   const stats = el("div", { class: "grid cols-4" },
@@ -362,6 +377,7 @@ function jobLine(job) {
 async function renderProspects() {
   const body = page("Prospects", "Search, filter and act on discovered businesses.");
   const filters = { q: "", classification: "", country: "", category: "", has_website: "", scored: "", sort: "score_desc", page: 1 };
+  const selected = new Set();
 
   const search = el("input", { type: "search", placeholder: "Search name, website, city…" });
   const classSel = selectField([["", "All classifications"], ["HOT", "HOT"], ["WARM", "WARM"], ["POSSIBLE", "POSSIBLE"], ["LOW PRIORITY", "LOW PRIORITY"]]);
@@ -376,6 +392,13 @@ async function renderProspects() {
   const exportCsv = el("a", { class: "btn", href: "/api/export?format=csv", text: "Export CSV" });
   const exportJson = el("a", { class: "btn", href: "/api/export?format=json", text: "Export JSON" });
 
+  const selInfo = el("span", { class: "faint sel-info", text: "0 selected" });
+  const scoreSel = el("button", { class: "btn primary", text: "Score selected" });
+  const analyzeSel = el("button", { class: "btn", text: "Analyze selected" });
+  const researchSel = el("button", { class: "btn", text: "Research selected" });
+  const clearSel = el("button", { class: "btn", text: "Clear selection" });
+  const selBar = el("div", { class: "toolbar selection-bar" }, selInfo, scoreSel, analyzeSel, researchSel, clearSel);
+
   const toolbar = el("div", { class: "toolbar" },
     el("div", { class: "field grow" }, el("label", { text: "Search" }), search),
     el("div", { class: "field" }, el("label", { text: "Classification" }), classSel),
@@ -384,7 +407,29 @@ async function renderProspects() {
     el("div", { class: "field" }, el("label", { text: "Sort" }), sortSel)
   );
   const actions = el("div", { class: "toolbar" }, runBtn, researchBtn, analyzeBtn, exportCsv, exportJson);
-  body.append(toolbar, actions, tableHost);
+  body.append(toolbar, actions, selBar, tableHost);
+
+  function updateSel() {
+    selInfo.textContent = selected.size + " selected";
+    for (const btn of [scoreSel, analyzeSel, researchSel, clearSel]) btn.disabled = selected.size === 0;
+  }
+  updateSel();
+
+  async function selectionAction(question, path) {
+    if (!selected.size) return;
+    if (!window.confirm(question)) return;
+    const count = selected.size;
+    try {
+      await api("POST", path, { scope: "ids", business_ids: [...selected] });
+      toast("Job queued", count + " businesses · track it on the Jobs page.", "ok");
+      location.hash = "#/jobs";
+    } catch (err) { toast("Could not start job", err.message, "err"); }
+  }
+
+  scoreSel.addEventListener("click", () => selectionAction("Score the " + selected.size + " selected businesses?", "/api/score"));
+  analyzeSel.addEventListener("click", () => selectionAction("Run rule-based analysis on the selected businesses?", "/api/analyze"));
+  researchSel.addEventListener("click", () => selectionAction("Research the selected businesses with a website? This fetches external sites.", "/api/research"));
+  clearSel.addEventListener("click", () => { selected.clear(); load(); });
 
   let debounce = null;
   search.addEventListener("input", () => {
@@ -416,19 +461,38 @@ async function renderProspects() {
     Object.entries(filters).forEach(([k, v]) => { if (v !== "" && v !== null) query.set(k, v); });
     let data;
     try { data = await api("GET", "/api/businesses?" + query.toString()); }
-    catch (err) { tableHost.replaceChildren(el("p", { text: err.message })); return; }
-    const rows = data.items.map((b) => el("tr", {},
-      el("td", { text: b.name || "—" }),
-      el("td", { class: "nowrap", text: b.city ? b.city + ", " + (b.country || "") : (b.country || "—") }),
-      el("td", { class: "nowrap", text: b.category || "—" }),
-      el("td", {}, classPill(b.score_classification)),
-      el("td", { class: "right", text: b.score_total === null || b.score_total === undefined ? "—" : String(b.score_total) }),
-      el("td", { class: "right", text: num(b.signal_count) }),
-      el("td", { class: "nowrap", text: b.package || "—" })
-    ));
-    rows.forEach((tr, i) => tr.addEventListener("click", () => openDrawer(data.items[i].id)));
+    catch (err) { tableHost.replaceChildren(errorState(err.message, load)); return; }
+
+    const pageIds = data.items.map((b) => b.id);
+    const headCb = el("input", { type: "checkbox", class: "row-check", title: "Select all rows on this page" });
+    headCb.checked = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+    headCb.addEventListener("change", () => {
+      pageIds.forEach((id) => { if (headCb.checked) selected.add(id); else selected.delete(id); });
+      load();
+    });
+
+    const rows = data.items.map((b) => {
+      const cb = el("input", { type: "checkbox", class: "row-check", title: "Select " + (b.name || "business") });
+      cb.checked = selected.has(b.id);
+      cb.addEventListener("click", (event) => event.stopPropagation());
+      cb.addEventListener("change", () => { if (cb.checked) selected.add(b.id); else selected.delete(b.id); updateSel(); });
+      const tr = el("tr", {},
+        el("td", { class: "checkbox-cell" }, cb),
+        el("td", { text: b.name || "—" }),
+        el("td", { class: "nowrap", text: b.city ? b.city + ", " + (b.country || "") : (b.country || "—") }),
+        el("td", { class: "nowrap", text: b.category || "—" }),
+        el("td", {}, classPill(b.score_classification)),
+        el("td", { class: "right", text: b.score_total === null || b.score_total === undefined ? "—" : String(b.score_total) }),
+        el("td", { class: "right", text: num(b.signal_count) }),
+        el("td", { class: "nowrap", text: b.package || "—" })
+      );
+      tr.addEventListener("click", () => openDrawer(b.id));
+      return tr;
+    });
+
     const table = el("table", {},
       el("thead", {}, el("tr", {},
+        el("th", { class: "checkbox-cell" }, headCb),
         el("th", { text: "Name" }), el("th", { text: "Location" }), el("th", { text: "Category" }),
         el("th", { text: "Class" }), el("th", { class: "right", text: "Score" }),
         el("th", { class: "right", text: "Signals" }), el("th", { text: "Package" })
@@ -449,6 +513,7 @@ async function renderProspects() {
       data.items.length ? table : el("div", { class: "empty", text: "No matching businesses." }),
       el("div", { class: "row-between mt" }, pager, el("div", {}, prev, " ", next))
     );
+    updateSel();
   }
 
   load();
@@ -477,7 +542,7 @@ async function openDrawer(id) {
 
   let data;
   try { data = await api("GET", "/api/businesses/" + id); }
-  catch (err) { clear(drawer); drawer.appendChild(el("p", { text: err.message })); return; }
+  catch (err) { clear(drawer); drawer.appendChild(errorState(err.message, () => reload())); return; }
 
   const b = data.business;
   const head = el("div", { class: "drawer-head" },
@@ -691,7 +756,7 @@ async function renderJobs() {
   async function load() {
     let data;
     try { data = await api("GET", "/api/jobs?limit=100"); }
-    catch (err) { listHost.replaceChildren(el("p", { text: err.message })); return; }
+    catch (err) { listHost.replaceChildren(errorState(err.message, load)); return; }
     const jobs = data.items || [];
     if (!jobs.length) { listHost.replaceChildren(el("div", { class: "empty", text: "No jobs yet. Start one from Discover or Prospects." })); return; }
     listHost.replaceChildren(...jobs.map(jobRow));
@@ -726,6 +791,419 @@ async function renderJobs() {
   if (!state.jobsTimer) state.jobsTimer = setInterval(load, 4000);
 }
 
+/* --- exports ------------------------------------------------------ */
+
+async function renderExports() {
+  const body = page("Exports", "Download the current lead rows as CSV or JSON.");
+  body.appendChild(el("div", { class: "empty" }, el("span", { class: "spin" }), " Loading…"));
+  let health;
+  try { health = await api("GET", "/api/health"); }
+  catch (err) { body.replaceChildren(errorState(err.message, renderExports)); return; }
+
+  const c = health.engine.counts;
+  body.replaceChildren(
+    el("div", { class: "grid cols-3" },
+      statCard("Businesses", c.businesses, true),
+      statCard("Scored", c.scored, false),
+      statCard("Analyzed", c.analyzed, false)
+    ),
+    el("div", { class: "card section" },
+      el("h3", { text: "Destination" }),
+      el("p", { class: "subtle", text: "Exports are written to the engine's export directory and streamed to your browser." }),
+      el("dl", { class: "kv" },
+        kv("Export directory", health.engine_settings.export_dir)
+      ),
+      el("div", { class: "toolbar mt" },
+        el("a", { class: "btn primary", href: "/api/export?format=csv", text: "Download CSV" }),
+        el("a", { class: "btn", href: "/api/export?format=json", text: "Download JSON" })
+      )
+    )
+  );
+}
+
+/* --- outreach ----------------------------------------------------- */
+
+function quietLabel(quiet) {
+  if (!quiet) return "off";
+  const { start, end, timezone } = quiet;
+  if (start < 0 || end < 0 || start === end) return "off";
+  return String(start).padStart(2, "0") + ":00–" + String(end).padStart(2, "0") + ":00 " + (timezone || "UTC");
+}
+
+async function renderOutreach() {
+  const body = page("Outreach", "Draft, review and — only when explicitly enabled — send outreach emails.");
+  let config;
+  try { config = await api("GET", "/api/outreach/config"); }
+  catch (err) { body.replaceChildren(errorState(err.message, renderOutreach)); return; }
+
+  const missing = [];
+  if (!config.sender_email) missing.push("a sender email");
+  if (!config.physical_address_configured) missing.push("a physical postal address");
+  if (!config.unsubscribe_configured) missing.push("an unsubscribe base URL");
+
+  const banner = config.sending_enabled
+    ? el("span", { class: "badge ok" }, el("span", { class: "pip" }), el("span", { text: "Sending enabled · " + config.provider }))
+    : el("span", { class: "badge warn" }, el("span", { class: "pip" }), el("span", { text: "Sending disabled — drafts only" }));
+
+  body.appendChild(el("div", { class: "card" },
+    el("div", { class: "row-between" }, el("h3", { text: "Status" }), banner),
+    el("dl", { class: "kv" },
+      kv("Provider", config.provider),
+      kv("Sender", config.sender_email ? (config.sender_name ? config.sender_name + " <" + config.sender_email + ">" : config.sender_email) : "—"),
+      kv("Daily limit", num(config.daily_limit)),
+      kv("Hourly limit", config.hourly_limit ? num(config.hourly_limit) : "off"),
+      kv("Quiet hours", quietLabel(config.quiet_hours)),
+      kv("AI drafting", config.ai_enabled ? "on" : "off (template)")
+    ),
+    missing.length
+      ? el("p", { class: "subtle", text: "To enable sending, also configure " + missing.join(", ") + " via LEAD_AGENT_OUTREACH_* env vars." })
+      : null
+  ));
+
+  const cName = el("input", { placeholder: "Campaign name" });
+  const cGoal = el("input", { placeholder: "Goal (e.g. book more appointments)" });
+  const cOffer = el("input", { placeholder: "Offer (e.g. online booking setup)" });
+  const cSender = el("input", { placeholder: "Sender name" });
+  const cLimit = el("input", { type: "number", min: "0", value: "0" });
+  const createBtn = el("button", { class: "btn primary", text: "Create campaign" });
+  createBtn.addEventListener("click", async () => {
+    if (!cName.value.trim()) { toast("Name required", "", "err"); return; }
+    createBtn.disabled = true;
+    try {
+      const camp = await api("POST", "/api/outreach/campaigns", {
+        name: cName.value.trim(), goal: cGoal.value.trim(), offer: cOffer.value.trim(),
+        sender_name: cSender.value.trim(), daily_limit: Number(cLimit.value) || 0,
+      });
+      cName.value = cGoal.value = cOffer.value = cSender.value = "";
+      toast("Campaign created", "", "ok");
+      await loadCampaigns();
+      openCampaign(camp.id);
+    } catch (err) { toast("Create failed", err.message, "err"); }
+    createBtn.disabled = false;
+  });
+
+  body.appendChild(el("div", { class: "card section" },
+    el("h3", { text: "New campaign" }),
+    el("div", { class: "grid cols-2" },
+      field("Name", cName), field("Goal", cGoal), field("Offer", cOffer),
+      field("Sender name", cSender), field("Daily limit (0 = server default)", cLimit)
+    ),
+    el("div", { class: "mt" }, createBtn)
+  ));
+
+  const listHost = el("div", { class: "card section" });
+  const detailHost = el("div", { class: "section" });
+  const suppHost = el("div", { class: "card section" });
+  body.append(listHost, detailHost, suppHost);
+
+  async function loadCampaigns() {
+    listHost.replaceChildren(el("h3", { text: "Campaigns" }), el("div", { class: "empty" }, el("span", { class: "spin" }), " Loading…"));
+    let data;
+    try { data = await api("GET", "/api/outreach/campaigns"); }
+    catch (err) { listHost.replaceChildren(el("h3", { text: "Campaigns" }), errorState(err.message, loadCampaigns)); return; }
+    const campaigns = data.campaigns || [];
+    if (!campaigns.length) {
+      listHost.replaceChildren(el("h3", { text: "Campaigns" }), el("div", { class: "faint", text: "No campaigns yet." }));
+      return;
+    }
+    listHost.replaceChildren(el("h3", { text: "Campaigns" }), el("table", {},
+      el("thead", {}, el("tr", {},
+        el("th", { text: "Name" }), el("th", { text: "Status" }),
+        el("th", { class: "right", text: "Drafts" }), el("th", { text: "Approved" }))),
+      el("tbody", {}, ...campaigns.map((c) => {
+        const tr = el("tr", {},
+          el("td", { text: c.name }),
+          el("td", {}, el("span", { class: "pill", text: c.status })),
+          el("td", { class: "right", text: num(c.draft_count) }),
+          el("td", { text: c.approved ? "yes" : "no" })
+        );
+        tr.addEventListener("click", () => openCampaign(c.id));
+        return tr;
+      }))
+    ));
+  }
+
+  async function openCampaign(id) {
+    detailHost.replaceChildren(el("div", { class: "card" }, el("div", { class: "empty" }, el("span", { class: "spin" }), " Loading…")));
+    let camp;
+    try { camp = await api("GET", "/api/outreach/campaigns/" + id); }
+    catch (err) { detailHost.replaceChildren(errorState(err.message, () => openCampaign(id))); return; }
+    const reload = () => { openCampaign(id); loadCampaigns(); };
+    detailHost.replaceChildren(...campaignDetail(camp, config, reload));
+  }
+
+  async function loadSuppression() {
+    suppHost.replaceChildren(el("h3", { text: "Suppression list" }), el("div", { class: "empty" }, el("span", { class: "spin" }), " Loading…"));
+    let data;
+    try { data = await api("GET", "/api/outreach/suppression"); }
+    catch (err) { suppHost.replaceChildren(el("h3", { text: "Suppression list" }), errorState(err.message, loadSuppression)); return; }
+    const entries = data.suppression || [];
+    const emailInput = el("input", { type: "email", placeholder: "email@example.com" });
+    const addBtn = el("button", { class: "btn", text: "Add" });
+    addBtn.addEventListener("click", async () => {
+      if (!emailInput.value.trim()) { toast("Email required", "", "err"); return; }
+      try {
+        await api("POST", "/api/outreach/suppression", { email: emailInput.value.trim() });
+        emailInput.value = "";
+        toast("Suppressed", "", "ok");
+        loadSuppression();
+      } catch (err) { toast("Add failed", err.message, "err"); }
+    });
+    const rows = entries.map((entry) => {
+      const rm = el("button", { class: "btn danger", text: "Remove" });
+      rm.addEventListener("click", async () => {
+        try {
+          await api("DELETE", "/api/outreach/suppression?email=" + encodeURIComponent(entry.email));
+          toast("Removed", "", "ok");
+          loadSuppression();
+        } catch (err) { toast("Remove failed", err.message, "err"); }
+      });
+      return el("tr", {},
+        el("td", { text: entry.email }),
+        el("td", { class: "faint", text: entry.reason || "" }),
+        el("td", {}, rm));
+    });
+    suppHost.replaceChildren(
+      el("h3", { text: "Suppression list" }),
+      el("p", { class: "subtle", text: "Suppressed addresses cannot be approved or sent." }),
+      el("div", { class: "toolbar" }, field("Add email", emailInput), addBtn),
+      entries.length
+        ? el("table", {},
+            el("thead", {}, el("tr", {}, el("th", { text: "Email" }), el("th", { text: "Reason" }), el("th", {}))),
+            el("tbody", {}, ...rows))
+        : el("div", { class: "faint", text: "No suppressed addresses." })
+    );
+  }
+
+  await loadCampaigns();
+  loadSuppression();
+}
+
+function campaignDetail(camp, config, reload) {
+  const FINAL = ["CANCELLED", "COMPLETED"];
+  const approveCamp = el("button", { class: "btn", text: camp.approved ? "Approved" : "Approve campaign" });
+  approveCamp.disabled = camp.approved;
+  approveCamp.addEventListener("click", async () => {
+    approveCamp.disabled = true;
+    try { await api("POST", "/api/outreach/campaigns/" + camp.id + "/approve", {}); toast("Campaign approved", "", "ok"); reload(); }
+    catch (err) { toast("Approve failed", err.message, "err"); approveCamp.disabled = false; }
+  });
+
+  async function setStatus(status) {
+    try { await api("POST", "/api/outreach/campaigns/" + camp.id + "/status", { status }); toast("Campaign " + status.toLowerCase(), "", "ok"); reload(); }
+    catch (err) { toast("Status change failed", err.message, "err"); }
+  }
+
+  const canFlip = !FINAL.includes(camp.status);
+  const pauseBtn = el("button", { class: "btn", text: camp.status === "PAUSED" ? "Resume" : "Pause" });
+  pauseBtn.disabled = !canFlip;
+  pauseBtn.addEventListener("click", () => setStatus(camp.status === "PAUSED" ? "ACTIVE" : "PAUSED"));
+
+  const cancelBtn = el("button", { class: "btn danger", text: "Cancel" });
+  cancelBtn.disabled = !canFlip;
+  cancelBtn.addEventListener("click", () => { if (window.confirm("Cancel this campaign?")) setStatus("CANCELLED"); });
+
+  const queueBtn = el("button", { class: "btn", text: "Queue approved" });
+  queueBtn.disabled = !camp.approved;
+  queueBtn.addEventListener("click", async () => {
+    queueBtn.disabled = true;
+    try { const res = await api("POST", "/api/outreach/campaigns/" + camp.id + "/queue", {}); toast("Queued", res.queued + " draft(s) ready to send", "ok"); reload(); }
+    catch (err) { toast("Queue failed", err.message, "err"); queueBtn.disabled = false; }
+  });
+
+  const sendBtn = el("button", { class: "btn primary", text: "Send approved" });
+  sendBtn.disabled = !config.sending_enabled || !camp.approved || camp.status === "PAUSED" || FINAL.includes(camp.status);
+  sendBtn.title = config.sending_enabled ? "" : "Sending is disabled in configuration";
+  sendBtn.addEventListener("click", async () => {
+    if (!window.confirm("Send every approved draft in this campaign?")) return;
+    sendBtn.disabled = true;
+    try {
+      const res = await api("POST", "/api/outreach/campaigns/" + camp.id + "/send", {});
+      const attempts = res.attempts || [];
+      const sent = attempts.filter((a) => a.status === "SENT").length;
+      const skipped = attempts.filter((a) => a.status === "SKIPPED").length;
+      const blocked = attempts.filter((a) => a.status === "BLOCKED").length;
+      toast("Send complete", sent + " sent · " + blocked + " blocked · " + skipped + " skipped", "ok");
+      reload();
+    } catch (err) { toast("Send failed", err.message, "err"); sendBtn.disabled = false; }
+  });
+
+  const head = el("div", { class: "card" },
+    el("div", { class: "row-between" },
+      el("h3", { text: camp.name }),
+      el("span", { class: "pill" + (camp.status === "PAUSED" || camp.status === "CANCELLED" ? " warn" : ""), text: camp.status })),
+    el("dl", { class: "kv" },
+      kv("Goal", camp.goal || "—"),
+      kv("Offer", camp.offer || "—"),
+      kv("Daily limit", num(camp.daily_limit))),
+    el("div", { class: "toolbar" }, approveCamp, queueBtn, sendBtn, pauseBtn, cancelBtn),
+    !config.sending_enabled
+      ? el("p", { class: "subtle", text: "Sending is disabled. Enable with LEAD_AGENT_OUTREACH_SENDING_ENABLED=true after the provider is verified." })
+      : null
+  );
+
+  const selected = new Set();
+  const drafts = camp.drafts || [];
+
+  const bulkApprove = el("button", { class: "btn primary", text: "Approve selected" });
+  const bulkReject = el("button", { class: "btn", text: "Reject selected" });
+  async function bulk(action) {
+    if (!selected.size) { toast("Select drafts first", "", "err"); return; }
+    try {
+      const res = await api("POST", "/api/outreach/drafts/bulk", { action, draft_ids: [...selected] });
+      const ok = (res.results || []).filter((r) => r.ok).length;
+      toast("Bulk " + action, ok + " updated (ineligible drafts skipped)", "ok");
+      reload();
+    } catch (err) { toast("Bulk action failed", err.message, "err"); }
+  }
+  bulkApprove.addEventListener("click", () => bulk("approve"));
+  bulkReject.addEventListener("click", () => bulk("reject"));
+
+  const draftCard = el("div", { class: "card section" },
+    el("div", { class: "row-between" },
+      el("h3", { text: "Drafts (" + drafts.length + ")" }),
+      drafts.length ? el("div", { class: "toolbar" }, bulkApprove, bulkReject) : null),
+    drafts.length
+      ? el("div", {}, ...drafts.map((d) => draftCardRow(d, config, reload, selected)))
+      : el("div", { class: "faint", text: "No drafts yet. Generate some below." })
+  );
+
+  return [head, campaignPicker(camp, reload), draftCard];
+}
+
+function campaignPicker(camp, reload) {
+  const host = el("div", { class: "card section" },
+    el("h3", { text: "Draft for prospects" }),
+    el("p", { class: "subtle", text: "Recipient addresses are never scraped. Generate drafts, then add each recipient manually." }),
+    el("div", { class: "empty" }, el("span", { class: "spin" }), " Loading prospects…")
+  );
+  api("GET", "/api/businesses?page_size=50&sort=score_desc").then((data) => {
+    const selected = new Set();
+    const rows = (data.items || []).map((b) => {
+      const cb = el("input", { type: "checkbox" });
+      cb.addEventListener("change", () => { if (cb.checked) selected.add(b.id); else selected.delete(b.id); });
+      return el("label", { class: "pick-row" }, cb,
+        el("span", { text: (b.name || ("Business #" + b.id)) + (b.score_classification ? " · " + b.score_classification : "") }));
+    });
+    const genBtn = el("button", { class: "btn primary", text: "Generate drafts for selected" });
+    genBtn.addEventListener("click", async () => {
+      if (!selected.size) { toast("Select prospects first", "", "err"); return; }
+      genBtn.disabled = true;
+      try {
+        const res = await api("POST", "/api/outreach/campaigns/" + camp.id + "/drafts", { business_ids: [...selected] });
+        toast("Drafts generated", (res.drafts || []).length + " created (ineligible prospects skipped).", "ok");
+        reload();
+      } catch (err) { toast("Drafting failed", err.message, "err"); genBtn.disabled = false; }
+    });
+    host.replaceChildren(
+      el("h3", { text: "Draft for prospects" }),
+      el("p", { class: "subtle", text: "Recipient addresses are never scraped. Generate drafts, then add each recipient manually." }),
+      rows.length ? el("div", { class: "pick-list" }, ...rows) : el("div", { class: "faint", text: "No businesses found." }),
+      el("div", { class: "mt" }, genBtn)
+    );
+  }).catch((err) => host.replaceChildren(errorState(err.message, null)));
+  return host;
+}
+
+function draftCardRow(d, config, reload, selected) {
+  const TERMINAL = ["SENT", "REPLIED", "BOUNCED", "SUPPRESSED"];
+  const isTerminal = TERMINAL.includes(d.status);
+  const statusPill = el("span", { class: "pill", text: d.status });
+
+  const checkbox = el("input", { type: "checkbox" });
+  checkbox.disabled = isTerminal;
+  checkbox.addEventListener("change", () => {
+    if (checkbox.checked) selected.add(d.id); else selected.delete(d.id);
+  });
+
+  const emailInput = el("input", { type: "email", placeholder: "recipient@example.com", value: d.recipient_email || "" });
+  const saveBtn = el("button", { class: "btn", text: "Save recipient" });
+  saveBtn.addEventListener("click", async () => {
+    try { await api("POST", "/api/outreach/drafts/" + d.id + "/recipient", { email: emailInput.value.trim() }); toast("Recipient saved", "", "ok"); reload(); }
+    catch (err) { toast("Save failed", err.message, "err"); }
+  });
+
+  const canApprove = !!d.recipient_email && !(d.validation || []).length && (d.status === "DRAFT" || d.status === "FAILED" || d.status === "REJECTED");
+  const approveBtn = el("button", { class: "btn primary", text: "Approve" });
+  approveBtn.disabled = !canApprove;
+  approveBtn.addEventListener("click", async () => {
+    try { await api("POST", "/api/outreach/drafts/" + d.id + "/approve", {}); toast("Draft approved", "", "ok"); reload(); }
+    catch (err) { toast("Approve failed", err.message, "err"); }
+  });
+
+  const rejectBtn = el("button", { class: "btn", text: "Reject" });
+  rejectBtn.disabled = isTerminal;
+  rejectBtn.addEventListener("click", async () => {
+    try { await api("POST", "/api/outreach/drafts/" + d.id + "/reject", {}); toast("Draft rejected", "", "ok"); reload(); }
+    catch (err) { toast("Reject failed", err.message, "err"); }
+  });
+
+  const regenBtn = el("button", { class: "btn", text: "Regenerate" });
+  regenBtn.disabled = isTerminal;
+  regenBtn.title = "Re-draft from the same evidence (clears approval)";
+  regenBtn.addEventListener("click", async () => {
+    regenBtn.disabled = true;
+    try { await api("POST", "/api/outreach/drafts/" + d.id + "/regenerate", {}); toast("Draft regenerated", "", "ok"); reload(); }
+    catch (err) { toast("Regenerate failed", err.message, "err"); regenBtn.disabled = false; }
+  });
+
+  const editSubject = el("input", { value: d.subject || "" });
+  const editBody = el("textarea", { rows: "6" });
+  editBody.value = d.body || "";
+  const editSave = el("button", { class: "btn primary", text: "Save edits" });
+  editSave.disabled = isTerminal;
+  editSave.addEventListener("click", async () => {
+    editSave.disabled = true;
+    try {
+      await api("POST", "/api/outreach/drafts/" + d.id + "/edit", { subject: editSubject.value, body: editBody.value });
+      toast("Draft updated", "Returned to review — approve again to send", "ok");
+      reload();
+    } catch (err) { toast("Edit failed", err.message, "err"); editSave.disabled = false; }
+  });
+
+  const problems = (d.validation || []).length
+    ? el("div", { class: "faint", text: "Validation: " + d.validation.join("; ") })
+    : null;
+
+  const preview = d.preview
+    ? el("details", {},
+        el("summary", { text: "Preview" }),
+        el("div", { class: "faint", text: "To: " + d.preview.to_email }),
+        el("div", { class: "subtle", text: "Subject: " + d.preview.subject }),
+        el("pre", { class: "preview", text: d.preview.body }),
+        (d.preview.problems || []).length
+          ? el("div", { class: "faint", text: "Compliance: " + d.preview.problems.join("; ") })
+          : null)
+    : el("span", { class: "faint", text: "Add a recipient to preview the final email." });
+
+  const editor = el("details", {},
+    el("summary", { text: "Edit content" }),
+    el("div", { class: "grid" }, field("Subject", editSubject), field("Body", editBody)),
+    el("div", { class: "mt" }, editSave));
+
+  const outcome = isTerminal
+    ? el("div", { class: "toolbar" },
+        el("button", { class: "btn", text: "Mark replied", disabled: d.status !== "SENT",
+          onclick: async () => { try { await api("POST", "/api/outreach/drafts/" + d.id + "/reply", {}); toast("Marked replied — address suppressed", "", "ok"); reload(); } catch (err) { toast("Failed", err.message, "err"); } } }),
+        el("button", { class: "btn", text: "Mark bounced", disabled: d.status !== "SENT",
+          onclick: async () => { try { await api("POST", "/api/outreach/drafts/" + d.id + "/bounce", {}); toast("Marked bounced — address suppressed", "", "ok"); reload(); } catch (err) { toast("Failed", err.message, "err"); } } }))
+    : null;
+
+  return el("div", { class: "draft-card" },
+    el("div", { class: "row-between" },
+      el("div", { class: "row-start" }, checkbox,
+        el("strong", { text: d.business_name }), " ", statusPill,
+        el("span", { class: "faint", text: " · " + (d.model || "template") + (d.confidence ? " · " + d.confidence : "") })),
+      el("span", { class: "faint", text: d.weakness_summary || "" })),
+    el("div", { class: "subtle", text: d.subject }),
+    problems,
+    el("div", { class: "toolbar" }, field("Recipient", emailInput), saveBtn, approveBtn, rejectBtn, regenBtn),
+    editor,
+    preview,
+    outcome
+  );
+}
+
 /* --- settings ----------------------------------------------------- */
 
 async function renderSettings() {
@@ -736,7 +1214,7 @@ async function renderSettings() {
     health = await api("GET", "/api/health");
     config = await api("GET", "/api/config");
     ai = await api("GET", "/api/ai/status");
-  } catch (err) { body.replaceChildren(el("p", { text: err.message })); return; }
+  } catch (err) { body.replaceChildren(errorState(err.message, renderSettings)); return; }
 
   const bands = (config.scoring.bands || []).map((band) =>
     el("tr", {}, el("td", { text: band.classification }), el("td", { class: "right", text: band.min + " – " + band.max }))

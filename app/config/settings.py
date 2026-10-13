@@ -112,6 +112,43 @@ class Settings:
     # Reuse prior AI responses keyed by evidence hash (opt-in, off by default).
     ai_cache_enabled: bool = False
 
+    # --- Outreach / email drafting (draft-first, sending off by default) -----
+    # Sending real email is hard-disabled unless this is explicitly true AND a
+    # campaign has been approved. Drafting and review work regardless.
+    outreach_file: str = ""
+    outreach_sending_enabled: bool = False
+    # "fake" records sends without any network I/O; "smtp" performs real sends.
+    outreach_provider: str = "fake"
+    # Hard cap on real sends per campaign per calendar day (local date).
+    outreach_daily_limit: int = 50
+    # Optional cap per campaign per clock hour (0 disables the hourly cap).
+    outreach_hourly_limit: int = 0
+    # Time-zone-aware quiet hours. Both are local hours (0-23) in
+    # ``outreach_timezone``. Quiet hours are disabled when start == end or when
+    # either is outside 0-23; sending is refused entirely while they are active.
+    outreach_quiet_hours_start: int = -1
+    outreach_quiet_hours_end: int = -1
+    outreach_timezone: str = "UTC"
+    # Provider-aware pacing: minimum seconds between two real sends in one run.
+    outreach_min_send_interval_seconds: float = 0.0
+    # Bounded retries for transient (retryable) send failures, with exponential
+    # backoff. Retries only ever follow a FAILED attempt, so they cannot double
+    # send.
+    outreach_send_max_retries: int = 2
+    outreach_retry_backoff_seconds: float = 1.0
+    outreach_sender_name: str = ""
+    outreach_sender_email: str = ""
+    outreach_reply_to: str = ""
+    # CAN-SPAM style physical postal address; required to send when enforced.
+    outreach_physical_address: str = ""
+    # Base URL that unsubscribe links point at (a per-recipient token is added).
+    outreach_unsubscribe_base_url: str = ""
+    outreach_smtp_host: str = ""
+    outreach_smtp_port: int = 587
+    outreach_smtp_username: str = ""
+    outreach_smtp_password: str = ""
+    outreach_smtp_use_tls: bool = True
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, dotenv_path: str = ".env") -> Settings:
         """Build settings from a mapping. ``env=None`` loads ``.env`` then os.environ."""
@@ -154,6 +191,57 @@ class Settings:
             ai_max_calls=_get_int(env, "LEAD_AGENT_AI_MAX_CALLS", 10),
             ai_timeout=_get_int(env, "LEAD_AGENT_AI_TIMEOUT", 600),
             ai_cache_enabled=_get_bool(env, "LEAD_AGENT_AI_CACHE_ENABLED", False),
+            outreach_file=_get_str(env, "LEAD_AGENT_OUTREACH_FILE", ""),
+            outreach_sending_enabled=_get_bool(
+                env, "LEAD_AGENT_OUTREACH_SENDING_ENABLED", False
+            ),
+            outreach_provider=_get_str(env, "LEAD_AGENT_OUTREACH_PROVIDER", "fake"),
+            outreach_daily_limit=_get_int(
+                env, "LEAD_AGENT_OUTREACH_DAILY_LIMIT", 50
+            ),
+            outreach_hourly_limit=_get_int(
+                env, "LEAD_AGENT_OUTREACH_HOURLY_LIMIT", 0
+            ),
+            outreach_quiet_hours_start=_get_int(
+                env, "LEAD_AGENT_OUTREACH_QUIET_HOURS_START", -1
+            ),
+            outreach_quiet_hours_end=_get_int(
+                env, "LEAD_AGENT_OUTREACH_QUIET_HOURS_END", -1
+            ),
+            outreach_timezone=_get_str(env, "LEAD_AGENT_OUTREACH_TIMEZONE", "UTC"),
+            outreach_min_send_interval_seconds=_get_float(
+                env, "LEAD_AGENT_OUTREACH_MIN_SEND_INTERVAL_SECONDS", 0.0
+            ),
+            outreach_send_max_retries=_get_int(
+                env, "LEAD_AGENT_OUTREACH_SEND_MAX_RETRIES", 2
+            ),
+            outreach_retry_backoff_seconds=_get_float(
+                env, "LEAD_AGENT_OUTREACH_RETRY_BACKOFF_SECONDS", 1.0
+            ),
+            outreach_sender_name=_get_str(
+                env, "LEAD_AGENT_OUTREACH_SENDER_NAME", ""
+            ),
+            outreach_sender_email=_get_str(
+                env, "LEAD_AGENT_OUTREACH_SENDER_EMAIL", ""
+            ),
+            outreach_reply_to=_get_str(env, "LEAD_AGENT_OUTREACH_REPLY_TO", ""),
+            outreach_physical_address=_get_str(
+                env, "LEAD_AGENT_OUTREACH_PHYSICAL_ADDRESS", ""
+            ),
+            outreach_unsubscribe_base_url=_get_str(
+                env, "LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL", ""
+            ),
+            outreach_smtp_host=_get_str(env, "LEAD_AGENT_OUTREACH_SMTP_HOST", ""),
+            outreach_smtp_port=_get_int(env, "LEAD_AGENT_OUTREACH_SMTP_PORT", 587),
+            outreach_smtp_username=_get_str(
+                env, "LEAD_AGENT_OUTREACH_SMTP_USERNAME", ""
+            ),
+            outreach_smtp_password=_get_str(
+                env, "LEAD_AGENT_OUTREACH_SMTP_PASSWORD", ""
+            ),
+            outreach_smtp_use_tls=_get_bool(
+                env, "LEAD_AGENT_OUTREACH_SMTP_USE_TLS", True
+            ),
         )
 
 

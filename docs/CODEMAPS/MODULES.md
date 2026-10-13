@@ -31,8 +31,8 @@ dependencies. Signatures shown are the source's real entry points.
 
 **Key files**:
 - `settings.py` — `load_dotenv(path, environ=None)`, `Settings`, `Settings.from_env`, `_get_bool/_get_int/_get_float/_get_str`.
-- `defaults.py` — `load_scoring/load_packages/load_categories/load_signal_rules/load_opportunities(override=None)`, `normalize_category(raw, categories_config=None)`.
-- `defaults/*.json` — `scoring.json`, `packages.json`, `categories.json`, `signal_rules.json`, `opportunities.json`.
+- `defaults.py` — `load_scoring/load_packages/load_categories/load_signal_rules/load_opportunities(override=None)`, `normalize_category(raw, categories_config=None)`, `load_outreach(override=None)`.
+- `defaults/*.json` — `scoring.json`, `packages.json`, `categories.json`, `signal_rules.json`, `opportunities.json`, `outreach.json`.
 
 **Notes**: All tunables are data, not code. `load_dotenv` never overrides real
 environment variables. Override path can be passed per loader.
@@ -48,7 +48,7 @@ environment variables. Override path can be passed per loader.
 **Location**: `app/database/`
 
 **Key files**:
-- `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes` plus indexes.
+- `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes` plus indexes, and the outreach tables `outreach_campaigns`, `outreach_drafts`, `outreach_suppression`, `outreach_send_attempts`, `outreach_audit`.
 - `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`).
 - `dedup.py` — `normalize_name/normalize_domain/normalize_phone/phone_last10/normalize_address`, `match_keys(business)`, `find_existing_id(connection, keys)`.
 - `repository.py` — `Repository`, `utc_now()`, and row mappers; `upsert_business` and all reads/writes use parameterized SQL.
@@ -158,6 +158,44 @@ package tier.
 
 ---
 
+## app.outreach — Draft-first email outreach (Phase 2, opt-in)
+
+**Purpose**: Turn assessed prospects into reviewed, evidence-grounded cold
+emails and deliver them only through an explicitly gated, audited send path.
+Consumed by the dashboard API (`handlers/outreach.py`); usable as a library
+independently of the CLI, which has no outreach command. No contact harvesting:
+recipients are always operator-supplied.
+
+**Location**: `app/outreach/`
+
+**Key files**:
+- `models.py` — enums `EligibilityStatus`, `CampaignStatus`, `DraftStatus` (`DRAFT`, `APPROVED`, `REJECTED`, `QUEUED`, `SENT`, `REPLIED`, `BOUNCED`, `FAILED`, `SUPPRESSED`), `SendStatus`; dataclasses `Weakness`, `ProspectAssessment`, `Campaign`, `Draft` (incl. `edited_at`/`queued_at`/`replied_at`/`bounced_at`), `SuppressionEntry`, `SendAttempt`, `AuditEvent`.
+- `eligibility.py` — `find_weaknesses(...)`, `assess_prospect(...)`, `summarize(...)`; weaknesses only restate stored signals (never invented).
+- `drafting.py` — `EmailDrafter` (OpenAI-compatible; local Ollama by default; off unless AI enabled), `render_template_draft` (deterministic offline), `validate_draft`, `ValidationResult`, `DraftContent`; blocks banned phrases, placeholders and ungrounded numeric claims. AI confidence capped at `INFERRED`.
+- `compliance.py` — `normalize_email`, `is_valid_email`, `build_unsubscribe_url`, `render_footer`, `append_footer`, `check_compliance`, `footer_signature_text`; footer (postal address + unsubscribe) appended at send time.
+- `providers.py` — `OutgoingMessage`, `SendResult` (with `retryable`), `EmailProvider` (ABC), `FakeEmailProvider` (default, no network), `SmtpEmailProvider` (STARTTLS; classifies transient vs permanent failures; never logs body/credentials), `build_provider(settings)`.
+- `store.py` — `OutreachStore`; parameterized SQL over the `outreach_*` tables (`update_draft_content`, `queue_campaign`, `has_sent_attempt`, `count_sent_hour`, multi-status `list_drafts`).
+- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `import_recipient`, `compose_outgoing`, `send_campaign`.
+
+**Send gating** (`send_campaign`): campaign exists → approved → not
+`PAUSED`/`CANCELLED`/`COMPLETED` → outside quiet hours → `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true`
+→ per-draft preflight (recipient present, not suppressed, not terminal) →
+per-day limit → per-hour limit → footer + compliance → pacing →
+`provider.send` with exponential-backoff retry on transient failures. Every
+attempt recorded in `outreach_send_attempts`; sent drafts marked `SENT`,
+duplicates/terminal drafts recorded as `SKIPPED` (idempotent re-send).
+
+**Lifecycle**: drafts can be edited or regenerated (both revalidate and return
+to `DRAFT`, clearing approval); reviewed in bulk; approved drafts queued;
+`SENT` drafts marked `REPLIED`/`BOUNCED` (terminal, suppresses the address).
+`outreach_drafts` gained `edited_at`/`queued_at`/`replied_at`/`bounced_at` and
+`Database._migrate()` upgrades pre-existing databases in place (additive rebuild,
+idempotent).
+
+**Dependencies**: `app.models`, `app.config`, `app.database`, `app.opportunities.ai`; stdlib `smtplib`, `email`.
+
+---
+
 ## app.cli — Command surface
 
 **Purpose**: Argparse entry point wiring the pipeline together.
@@ -196,14 +234,15 @@ never reimplements pipeline logic.
 - `static.py` — `StaticFiles`, `content_type_for`, `STATIC_DIR`; SPA fallback + traversal protection.
 - `json_utils.py` — `to_jsonable` (dataclass/enum/`Path` → JSON-safe).
 - `jobs/` — `model.py` (`Job`, `JobStatus`), `store.py` (`JobStore`, own SQLite DB at `data/dashboard/jobs.db`), `runner.py` (`JobRunner`, `JobContext`, `JobFunc`), `handlers.py` (`make_handlers`: discover/research/score/analyze wrappers over engine services), `__init__.py`.
-- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export); `__init__.py` exposes `register_routes`.
-- `static/` — `index.html` (SPA shell; external `<script>`/`<link>` only), `styles.css` (dark-violet design tokens), `app.js` (zero-build hash-router SPA).
+- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export), `outreach.py` (outreach campaigns/drafts/suppression/config); `__init__.py` exposes `register_routes`.
+- `static/` — `index.html` (SPA shell with 7-item sidebar; external `<script>`/`<link>` only), `styles.css` (light-theme design tokens: violet accent, gray dividers, semantic status colors), `app.js` (zero-build hash-router SPA).
 
 **API routes** (all JSON unless noted):
 - Auth — `GET /api/auth/session`, `POST /api/auth/login`, `POST /api/auth/logout`.
 - Data (GET, protected, no CSRF) — `/api/health`, `/api/overview`, `/api/businesses`, `/api/businesses/{id}`, `/api/config`, `/api/ai/status`, `/api/providers`.
 - Jobs — `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`.
 - Actions (POST, protected + CSRF + same-origin) — `/api/discovery`, `/api/research`, `/api/score`, `/api/analyze`, `/api/businesses/{id}/score`, `/api/businesses/{id}/analyze`; plus `GET /api/export`.
+- Outreach — `GET /api/outreach/config`, `GET/POST /api/outreach/campaigns`, `GET /api/outreach/campaigns/{id}`, `POST /api/outreach/campaigns/{id}/approve`, `POST /api/outreach/campaigns/{id}/status`, `POST /api/outreach/campaigns/{id}/queue`, `POST /api/outreach/campaigns/{id}/drafts`, `POST /api/outreach/campaigns/{id}/send`, `GET /api/outreach/drafts/{id}`, `POST /api/outreach/drafts/{id}/recipient`, `POST /api/outreach/drafts/{id}/edit`, `POST /api/outreach/drafts/{id}/regenerate`, `POST /api/outreach/drafts/{id}/approve`, `POST /api/outreach/drafts/{id}/reject`, `POST /api/outreach/drafts/{id}/reply`, `POST /api/outreach/drafts/{id}/bounce`, `POST /api/outreach/drafts/bulk`, `GET/POST/DELETE /api/outreach/suppression`. Adapter over `app.outreach.service`; sending gated by env + campaign approval + quiet hours + hourly/daily limits.
 
 **Security**: stdlib session cookies + per-session CSRF. Loopback binds get a
 no-password auto-session (CSRF still enforced); non-loopback requires a
@@ -217,7 +256,7 @@ and all bulk operations submit background jobs (HTTP 202). Jobs persist in a
 separate SQLite DB (`data/dashboard/jobs.db`) so the engine schema is untouched.
 
 **Dependencies**: `app.config`, `app.database`, `app.discovery`, `app.research`,
-`app.scoring`, `app.opportunities`, `app.exporters`, `app.models`,
+`app.scoring`, `app.opportunities`, `app.outreach`, `app.exporters`, `app.models`,
 `app.logging_utils`; stdlib `http.server`, `sqlite3`, `threading`. `requests` is
 imported lazily inside `probe_ai` only.
 

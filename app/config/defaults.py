@@ -78,10 +78,19 @@ def load_opportunities(override: str | Path | None = None) -> dict[str, Any]:
     return data
 
 
+def load_outreach(override: str | Path | None = None) -> dict[str, Any]:
+    """Weakness rules, drafting limits and compliance text for outreach."""
+    data = _load_json(_resolve(override, "outreach.json"))
+    if not isinstance(data, dict) or "weakness_rules" not in data:
+        raise ValueError("outreach.json must be an object with a 'weakness_rules' array")
+    return data
+
+
 __all__ = [
     "DEFAULT_DIR",
     "load_categories",
     "load_opportunities",
+    "load_outreach",
     "load_packages",
     "load_scoring",
     "load_signal_rules",

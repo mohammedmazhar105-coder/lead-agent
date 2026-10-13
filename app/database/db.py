@@ -7,6 +7,21 @@ from pathlib import Path
 
 from app.database.schema import SCHEMA_SQL
 
+# Columns that existed before outreach drafts gained the QUEUED/REPLIED/BOUNCED
+# statuses and the operator lifecycle timestamps (edited_at/queued_at/
+# replied_at/bounced_at). Used only to copy rows forward during the additive
+# rebuild below; the new columns fall back to their DDL defaults.
+_LEGACY_DRAFT_COLUMNS = (
+    "id, campaign_id, business_id, recipient_email, recipient_email_norm, "
+    "recipient_source, subject, body, status, model, confidence, "
+    "weakness_summary, evidence_json, validation_json, ungrounded_json, "
+    "created_at, updated_at, approved_at, sent_at"
+)
+
+
+def _drafts_schema_current(table_sql: str) -> bool:
+    return "'REPLIED'" in table_sql and "edited_at" in table_sql
+
 
 class Database:
     """A single SQLite connection with schema initialization.
@@ -27,9 +42,44 @@ class Database:
         return self._connection
 
     def initialize(self) -> None:
-        """Create tables/indexes if they do not exist (idempotent)."""
+        """Create tables/indexes if they do not exist (idempotent).
+
+        A final schema pass runs after :meth:`_migrate` so indexes dropped by a
+        rebuild are recreated.
+        """
+        self._connection.executescript(SCHEMA_SQL)
+        self._migrate()
         self._connection.executescript(SCHEMA_SQL)
         self._connection.commit()
+
+    def _migrate(self) -> None:
+        """Rebuild ``outreach_drafts`` when it predates the current schema.
+
+        SQLite cannot alter a CHECK constraint in place, so an outdated drafts
+        table is renamed, recreated from the current schema and its rows copied
+        forward. The rebuild is additive: legacy rows keep every original value
+        and new columns take their defaults.
+        """
+        row = self._connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='outreach_drafts'"
+        ).fetchone()
+        if row is None or not row[0] or _drafts_schema_current(str(row[0])):
+            return
+        self._connection.commit()
+        self._connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            self._connection.executescript(
+                "ALTER TABLE outreach_drafts RENAME TO outreach_drafts_legacy;"
+            )
+            self._connection.executescript(SCHEMA_SQL)
+            self._connection.execute(
+                f"INSERT INTO outreach_drafts ({_LEGACY_DRAFT_COLUMNS}) "
+                f"SELECT {_LEGACY_DRAFT_COLUMNS} FROM outreach_drafts_legacy"
+            )
+            self._connection.execute("DROP TABLE outreach_drafts_legacy")
+            self._connection.commit()
+        finally:
+            self._connection.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
         self._connection.close()

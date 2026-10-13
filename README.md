@@ -9,8 +9,12 @@ automation package and exports the results to CSV/JSON.
 
 ## What it deliberately does NOT do
 
-- No email/WhatsApp/SMS/LinkedIn messaging or outreach of any kind
-- No contact harvesting (no scraping of personal emails or phone lists for outreach)
+- **No contact harvesting** — never scrapes personal emails or phone lists for
+  outreach. An outreach recipient address must be supplied explicitly by the user.
+- **No bulk or automatic sending** — the core CLI has no messaging at all. The
+  optional dashboard adds a *draft-first* outreach workflow (see
+  [Outreach](#outreachdraft-first-optional)) that is hard-disabled by default and
+  only sends after the operator both enables sending and approves each campaign.
 - No CAPTCHA/paywall/auth bypass and no aggressive scraping
 - No invented facts: every signal carries evidence; confidence is capped at
   `INFERRED` for AI-assisted output (`VERIFIED` / `INFERRED` / `UNKNOWN` only)
@@ -142,9 +146,41 @@ Behaviour and security:
 - Background jobs (bulk score/research/analyze, discovery) run in a separate
   SQLite database at `data/dashboard/jobs.db`; the lead database is untouched.
 - AI analysis stays opt-in and local exactly as in the CLI (`LEAD_AGENT_AI_ENABLED`).
+- The optional outreach view drafts and sends email through a draft-first,
+  explicitly-approved workflow (see below).
 
 See `docs/dashboard/ARCHITECTURE.md` for the full design (routing, security model,
 API surface, job model).
+
+## Outreach (draft-first, optional)
+
+The dashboard adds a local **outreach** workflow for turning prospects into
+reviewed, evidence-grounded cold emails. It is designed so nothing leaves your
+machine until you deliberately let it.
+
+- **Draft-first.** A campaign is created, prospects are assessed, drafts are
+  generated (deterministically offline, or via local Ollama when
+  `LEAD_AGENT_AI_ENABLED=true`), and each draft is reviewed and approved —
+  individually or in bulk. Drafts can be edited or regenerated, and either action
+  revalidates the content and returns the draft to review (clearing approval).
+  Drafts only ever restate evidence-backed weaknesses.
+- **Sending is off by default and doubly gated.** A real send requires
+  `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` **and** an explicitly approved
+  campaign that is not paused/cancelled/completed. The default provider is
+  `fake`, which records what *would* be sent with no network I/O.
+- **No harvesting.** Recipient addresses are supplied by the operator; the tool
+  never looks them up. A suppression list and CAN-SPAM style footer (postal
+  address + per-recipient unsubscribe link) are appended at send time and
+  re-checked on every send. Sent drafts can be marked replied/bounced, which
+  suppresses the address.
+- **Bounded, paced volume.** Real sends are capped per campaign per day
+  (`LEAD_AGENT_OUTREACH_DAILY_LIMIT`, default 50) and per hour
+  (`LEAD_AGENT_OUTREACH_HOURLY_LIMIT`, default off), suppressed during quiet
+  hours (`LEAD_AGENT_OUTREACH_QUIET_HOURS_*` + `LEAD_AGENT_OUTREACH_TIMEZONE`),
+  paced by `LEAD_AGENT_OUTREACH_MIN_SEND_INTERVAL_SECONDS`, and retried on
+  transient failures only. Every attempt is recorded in an audit trail.
+
+Configure with the `LEAD_AGENT_OUTREACH_*` variables in `.env.example`.
 
 ## Politeness / research ethics
 
@@ -174,7 +210,7 @@ API surface, job model).
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q                                 # 448 tests
+.\.venv\Scripts\python.exe -m pytest -q                                 # 501 tests
 .\.venv\Scripts\python.exe -m pytest -q --cov=app                       # coverage
 .\.venv\Scripts\ruff.exe check app tests                                # lint
 .\.venv\Scripts\python.exe -m mypy app                                  # types
@@ -203,6 +239,7 @@ app/
   scoring/        # evidence-based scoring engine
   opportunities/  # packages, grounding, rule + AI analyzers
   exporters/      # lead rows → CSV / JSON
+  outreach/       # draft-first email outreach (eligibility, drafting, providers)
   dashboard/      # local web dashboard (stdlib server + JSON API + SPA)
 examples/         # demo fixture for offline runs
 tests/            # unit + integration tests (TDD suites per stage)

@@ -37,7 +37,12 @@ engine. It must let one operator:
 6. No mandatory paid services, no cloud AI. AI is local Ollama, opt-in.
 7. No new runtime dependencies. Backend is Python stdlib only; frontend is
    plain HTML/CSS/JS with no build step. Playwright is a **dev-only** dep.
-8. No outreach/messaging/contact harvesting. None is added.
+8. Outreach is **draft-first and opt-in**. The original Phase-1 rule was "no
+   outreach"; Phase 2 adds a local outreach module with hard guardrails: no
+   contact harvesting (recipients are supplied by the operator), sending is
+   disabled unless `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` **and** a campaign
+   is explicitly approved, the default provider is offline (`fake`), and every
+   send is bounded, compliance-checked and audited. See section 4.8.
 9. Never expose on the public internet. Default bind is loopback; LAN bind
    requires an explicit password and a clear startup warning.
 10. Never claim a phase complete without command evidence.
@@ -69,9 +74,29 @@ app/dashboard/
     __init__.py
     auth.py  overview.py  businesses.py  discovery.py  research.py
     analyze.py  jobs.py  exports.py  health.py  settings.py  ai.py
+    outreach.py       draft-first outreach API (section 4.8)
   static/
-    index.html  app.css  app.js  views/*.js  (zero build step)
+    index.html  styles.css  app.js  (zero build step)
 ```
+
+Outreach core lives in a separate engine-side package (reused by CLI and
+dashboard, same pattern as the other engine modules):
+
+```
+app/outreach/
+  __init__.py
+  models.py          enums + dataclasses (Campaign, Draft, assessment...)
+  eligibility.py     evidence-backed weakness analysis (never invents facts)
+  drafting.py        template draft + optional local-Ollama drafter + validation
+  compliance.py      email normalization, footer, unsubscribe, compliance checks
+  providers.py       FakeEmailProvider (default) / SmtpEmailProvider
+  store.py           parameterized SQL for outreach_* tables
+  service.py         orchestration: assess/campaigns/drafting/approve/send
+```
+
+The five `outreach_*` tables (`outreach_campaigns`, `outreach_drafts`,
+`outreach_suppression`, `outreach_send_attempts`, `outreach_audit`) are added to
+the main schema in `app/database/schema.py`.
 
 ## 4. Backend
 
@@ -191,20 +216,119 @@ Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 | GET | `/api/settings` | effective non-secret settings + config |
 | GET | `/api/packages` `/api/scoring` `/api/categories` `/api/providers` | config views |
 | GET | `/api/ai/status` · POST `/api/ai/probe` | Ollama status/probe |
+| GET | `/api/outreach/config` | non-secret outreach config (sending flag, provider, sender, limits, quiet hours) |
+| GET | `/api/outreach/campaigns` | list campaigns (with draft counts) |
+| POST | `/api/outreach/campaigns` | create campaign |
+| GET | `/api/outreach/campaigns/{id}` | campaign + drafts |
+| POST | `/api/outreach/campaigns/{id}/approve` | approve a campaign for sending |
+| POST | `/api/outreach/campaigns/{id}/status` | set campaign status (ACTIVE/PAUSED/CANCELLED/COMPLETED) |
+| POST | `/api/outreach/campaigns/{id}/queue` | mark approved drafts QUEUED for sending |
+| POST | `/api/outreach/campaigns/{id}/drafts` | generate drafts for selected prospects |
+| POST | `/api/outreach/campaigns/{id}/send` | send approved/queued drafts (gated; see 4.8) |
+| GET | `/api/outreach/drafts/{id}` | one draft + composed preview |
+| POST | `/api/outreach/drafts/{id}/recipient` | set the recipient email for a draft |
+| POST | `/api/outreach/drafts/{id}/edit` | edit subject/body (revalidates, clears approval) |
+| POST | `/api/outreach/drafts/{id}/regenerate` | re-draft from the same evidence (clears approval) |
+| POST | `/api/outreach/drafts/{id}/approve` | approve one draft |
+| POST | `/api/outreach/drafts/{id}/reject` | reject one draft |
+| POST | `/api/outreach/drafts/{id}/reply` | mark a sent draft REPLIED (suppresses the address) |
+| POST | `/api/outreach/drafts/{id}/bounce` | mark a sent draft BOUNCED (suppresses the address) |
+| POST | `/api/outreach/drafts/bulk` | bulk approve/reject a list of draft ids |
+| GET | `/api/outreach/suppression` | list suppressed addresses |
+| POST | `/api/outreach/suppression` | add a suppressed address |
+| DELETE | `/api/outreach/suppression` | remove a suppressed address |
+
+All non-GET `/api/outreach/*` routes require the CSRF token (section 4.5).
+
+### 4.8 Outreach (draft-first, gated sending)
+
+The outreach API is a thin adapter over `app/outreach/service.py`; it holds no
+business logic of its own. The flow is deliberately staged:
+
+1. **Assess** — `eligibility.find_weaknesses` derives weaknesses from stored
+   signals only. No fact is invented; each weakness carries its evidence.
+2. **Draft** — `drafting.render_template_draft` (offline) or `EmailDrafter`
+   (local Ollama when `LEAD_AGENT_AI_ENABLED=true`) produce a draft. AI output is
+   capped at `INFERRED`. `validate_draft` blocks banned phrases, placeholders
+   and ungrounded numeric claims.
+3. **Review** — each draft gets an operator-supplied recipient, then is approved
+   or rejected. Review can be done individually or in bulk
+   (`POST /api/outreach/drafts/bulk` with `{action, draft_ids}`; ineligible ids
+   are reported per-id, never silently dropped). Drafts can be **edited**
+   (`/edit`) or **regenerated** from the same evidence (`/regenerate`); either
+   action revalidates the content and returns the draft to `DRAFT`, clearing a
+   prior approval so nothing is sent unreviewed. The footer (postal address +
+   unsubscribe link) is appended at send time, not draft time, so a preview and
+   the final message differ only by that footer.
+4. **Queue** — `queue_campaign` moves approved drafts to `QUEUED`; the sendable
+   set is `APPROVED` ∪ `QUEUED`. Campaigns can be transitioned between
+   `ACTIVE`/`PAUSED`/`CANCELLED`/`COMPLETED` (`/status`); `PAUSED`, `CANCELLED`
+   and `COMPLETED` block sending.
+5. **Send** — `send_campaign` refuses unless: the campaign exists and is
+   approved, is not `PAUSED`/`CANCELLED`/`COMPLETED`, its local send time is
+   outside the configured **quiet hours**, `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true`,
+   each draft passes preflight (recipient present, not suppressed, not already
+   sent/terminal), and the per-day **and** per-hour limits are not exceeded.
+   Consecutive real sends are paced by `outreach_min_send_interval_seconds`.
+   Transient provider failures are retried with exponential backoff
+   (`outreach_send_max_retries` / `outreach_retry_backoff_seconds`); permanent
+   failures (bad auth, refused recipient) are not retried. Every attempt is
+   recorded in `outreach_send_attempts`; `SKIPPED` records duplicates and
+   already-terminal drafts, so re-sending is idempotent.
+6. **Outcome** — a `SENT` draft can be marked `REPLIED` or `BOUNCED`
+   (`/reply`, `/bounce`); both are terminal and immediately suppress the
+   recipient address. Terminal statuses (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`)
+   are never resurrected by a later draft/upsert.
+
+Draft status also includes `QUEUED`, `REPLIED`, `BOUNCED` alongside the original
+`DRAFT`/`APPROVED`/`REJECTED`/`SENT`/`FAILED`/`SUPPRESSED`. The `outreach_drafts`
+table gained `edited_at`/`queued_at`/`replied_at`/`bounced_at` columns;
+`Database._migrate()` performs an additive table rebuild so an existing database
+upgrades in place (SQLite cannot alter a `CHECK` constraint), then re-runs
+`SCHEMA_SQL` to recreate indexes. Migration is idempotent.
+
+Provider selection (`providers.build_provider`) defaults to `FakeEmailProvider`
+(no network I/O); `SmtpEmailProvider` is only constructed for
+`LEAD_AGENT_OUTREACH_PROVIDER=smtp` and never logs credentials or message bodies
+on failure.
 
 ## 5. Frontend (design-first)
 
 - **Zero build step.** Static files served by the backend; hash-based SPA
   router in `app.js`.
-- **Theme**: dark, violet accent. Design tokens as CSS custom properties
-  (surfaces `#0b0a12/#12101c/#191627`, accent `#8b5cf6/#a78bfa`, plus
-  HOT/WARM/POSSIBLE/LOW semantic colors). System font stack (offline-first).
-- **Shell**: collapsible sidebar nav, top bar with engine health pill and
-  session menu, main view container.
+- **Theme**: light, restrained violet accent. Design tokens as CSS custom
+  properties (surfaces `#f5f6f8/#ffffff/#f0f1f4`, accent `#7c3aed/#6d28d9`,
+  gray dividers `#e4e6eb`, compact green status dots, plus HOT/WARM/POSSIBLE/
+  LOW semantic colors tuned for a light background). System font stack
+  (offline-first). Prospect tables are dense (7px row padding).
+- **Design provenance note.** The light-theme direction was implemented from
+  the written brief (clean white/light background, green status dots, restrained
+  violet accents, gray dividers, dense prospect tables, and a left sidebar with
+  six nav entries). Two rounds of "Google Stitch" reference files were claimed
+  to have been supplied but were **not present** in the conversation or on disk
+  (searched `Desktop`, `Documents`, `Downloads`, `OneDrive`, and the temp
+  workspace). The first round was the **"Dote Unisex Salon" marketing website**
+  (`<title>Dote Unisex Salon</title>`; dark editorial gold theme) — not a
+  dashboard. The only related local artifacts were generic UI/design-skill prep
+  notes (`stitch-prep/*.md`, `stitch_check/DESIGN3.md`), not a Lead Agent
+  dashboard export. So no external asset was copied; the shell below follows the
+  written specification. If a dashboard-specific Stitch export arrives, it
+  should supersede this token set.
+- **Shell**: left **sidebar** (brand, seven-item nav with inline-SVG icons,
+  engine health pill, sign-out) and a main content column. Collapses to a
+   horizontal top bar under 900px (sidebar id `#topbar` retained). A skip link
+   precedes the app. Seven nav entries.
 - **Views**: Login, Overview (KPIs + classification bars + recent jobs),
-  Prospects (filter/sort/table), Prospect detail (score breakdown with
-  contributions + evidence, signals, research history, analysis, package),
-  Discovery, Research, Jobs (live progress), Exports, Health, Settings.
+  Prospects (search/filter/sort, dense table, **row checkboxes with header
+  "select all" and Score/Analyze/Research-selected bulk actions**),
+  Prospect detail (score breakdown with contributions + evidence, signals,
+  research history, analysis, package), Discover, Outreach (campaign list +
+  create form, campaign status/queue controls, row-select with bulk
+  approve/reject, inline draft edit/regenerate, reply/bounce marking on sent
+  drafts, prospect picker, suppression list, sending-disabled banner), Jobs
+  (live progress), Exports (download destination + CSV/JSON), Settings.
+- **States**: consistent loading spinner, empty, and error card with Retry
+  (`errorState`), used across view loads.
 - **Charts**: inline SVG / CSS bars — no chart library.
 - **A11y**: skip link, focus management on route change, `aria-live` for job
   progress, keyboard-operable controls, respects `prefers-reduced-motion`.
@@ -228,7 +352,13 @@ Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 | `LEAD_AGENT_DASHBOARD_WAL` | `true` | enable WAL on engine reads |
 
 Engine settings (db path, AI, fetch policy) continue to come from
-`Settings.from_env()` unchanged.
+`Settings.from_env()` unchanged. Outreach settings are engine-side
+`LEAD_AGENT_OUTREACH_*` vars (sender identity, provider, daily **and hourly**
+limits, quiet-hours window + timezone, send pacing, retry policy, SMTP) and are
+documented in `.env.example`; the `/api/outreach/config` endpoint exposes only
+the non-secret subset (sending flag, provider, sender name/email, daily/hourly
+limits, quiet-hours window + timezone, pacing, retry count) and never returns the
+SMTP password.
 
 ## 7. Testing strategy
 
@@ -237,7 +367,10 @@ Engine settings (db path, AI, fetch policy) continue to come from
   `services` view-model shaping.
 - **Integration**: start the server on port 0 in a background thread; drive it
   with `urllib.request`. Cover auth flow, CSRF rejection, 404, health,
-  overview, business list/detail, and a fixture discovery job end-to-end.
+  overview, business list/detail, a fixture discovery job end-to-end, and the
+  outreach API (create/list campaign, CSRF rejection, drafting, recipient set,
+  preview, approve, reject, edit, regenerate, bulk review, campaign status,
+  queue, mark replied/bounced, send-blocked-when-disabled, config).
 - **E2E (dev-only)**: Playwright against a live server + fixture DB (login,
   navigate, view a prospect, run fixture discovery). Gated so the suite still
   runs without browsers installed.
@@ -269,7 +402,11 @@ Engine settings (db path, AI, fetch policy) continue to come from
 14. Tests + Playwright verification ✔
 15. Docs + release readiness ✔
 
-**Evidence (as-built):** `pytest` → 448 passed; dashboard package coverage 93%;
-`ruff check app tests` clean; `mypy app` clean (60 files). Playwright E2E
-(`tests/e2e/`) exercises auth shell, overview, prospect scoring, bulk scoring →
-jobs, discovery → jobs, settings, and CSV download.
+**Evidence (as-built):** `pytest` → 521 passed (94% total); `ruff check app
+tests` clean; `mypy app` clean (69 files). Playwright E2E (`tests/e2e/`)
+exercises auth shell (sidebar with 7-item nav incl. Exports + Outreach),
+overview, prospect scoring, bulk scoring → jobs, discovery → jobs, settings, CSV
+download, the Exports view (JSON download), the prospect selection → jobs flow,
+and the Outreach view (campaign create). The outreach service lifecycle
+(edit/regenerate/bulk/queue/status/reply/bounce + quiet-hours/hourly/retry gates)
+is covered by `tests/test_outreach_lifecycle.py` (14 tests).

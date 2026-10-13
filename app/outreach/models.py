@@ -1,0 +1,166 @@
+"""Domain models for the email outreach subsystem.
+
+Draft-first and evidence-grounded: every draft records the weaknesses it was
+written from, the model (or template) that produced it, and any claims the
+validator flagged. Nothing here is a fact unless it carries evidence.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from app.models import Confidence
+
+
+class EligibilityStatus(StrEnum):
+    ELIGIBLE = "ELIGIBLE"
+    INELIGIBLE = "INELIGIBLE"
+    UNKNOWN = "UNKNOWN"
+
+
+class CampaignStatus(StrEnum):
+    DRAFT = "DRAFT"
+    ACTIVE = "ACTIVE"
+    PAUSED = "PAUSED"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+
+
+class DraftStatus(StrEnum):
+    DRAFT = "DRAFT"
+    # Queued: approved and selected for the next send batch, but not yet sent.
+    QUEUED = "QUEUED"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    SENT = "SENT"
+    FAILED = "FAILED"
+    SUPPRESSED = "SUPPRESSED"
+    # Terminal outcomes recorded by the operator (no inbound-mail integration).
+    REPLIED = "REPLIED"
+    BOUNCED = "BOUNCED"
+
+
+class SendStatus(StrEnum):
+    SENT = "SENT"
+    FAILED = "FAILED"
+    BLOCKED = "BLOCKED"
+
+
+@dataclass(frozen=True)
+class Weakness:
+    """An evidence-backed reason a business would benefit from automation."""
+
+    key: str
+    label: str
+    detail: str
+    severity: str
+    confidence: Confidence
+    evidence: str = ""
+    source_url: str = ""
+
+
+@dataclass(frozen=True)
+class ProspectAssessment:
+    """Eligibility of one business for outreach, with its reasons."""
+
+    business_id: int
+    status: EligibilityStatus
+    eligible: bool
+    reasons: tuple[str, ...] = ()
+    weaknesses: tuple[Weakness, ...] = ()
+    confidence: Confidence = Confidence.UNKNOWN
+
+
+@dataclass(frozen=True)
+class Campaign:
+    id: int | None = None
+    name: str = ""
+    goal: str = ""
+    offer: str = ""
+    status: CampaignStatus = CampaignStatus.DRAFT
+    sender_name: str = ""
+    sender_email: str = ""
+    reply_to: str = ""
+    daily_limit: int = 0
+    approved: bool = False
+    approved_at: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class Draft:
+    """One personalized email draft for one business within a campaign."""
+
+    id: int | None = None
+    campaign_id: int | None = None
+    business_id: int | None = None
+    recipient_email: str = ""
+    recipient_source: str = ""
+    subject: str = ""
+    body: str = ""
+    status: DraftStatus = DraftStatus.DRAFT
+    model: str = ""
+    confidence: Confidence = Confidence.UNKNOWN
+    weakness_summary: str = ""
+    evidence: tuple[Weakness, ...] = ()
+    validation: tuple[str, ...] = ()
+    ungrounded_claims: tuple[str, ...] = ()
+    created_at: str = ""
+    updated_at: str = ""
+    approved_at: str = ""
+    sent_at: str = ""
+    # Operator-managed timestamps. ``edited_at`` marks a manual subject/body
+    # change; the other three record lifecycle transitions. All are additive
+    # and never overwrite the original evidence trail.
+    edited_at: str = ""
+    queued_at: str = ""
+    replied_at: str = ""
+    bounced_at: str = ""
+
+
+@dataclass(frozen=True)
+class SuppressionEntry:
+    id: int | None = None
+    email: str = ""
+    reason: str = ""
+    note: str = ""
+    created_at: str = ""
+
+
+@dataclass(frozen=True)
+class SendAttempt:
+    id: int | None = None
+    draft_id: int | None = None
+    campaign_id: int | None = None
+    provider: str = ""
+    status: SendStatus = SendStatus.FAILED
+    message_id: str = ""
+    error: str = ""
+    created_at: str = ""
+
+
+@dataclass(frozen=True)
+class AuditEvent:
+    id: int | None = None
+    event_type: str = ""
+    entity_type: str = ""
+    entity_id: int | None = None
+    detail: dict[str, object] | None = None
+    created_at: str = ""
+
+
+__all__ = [
+    "AuditEvent",
+    "Campaign",
+    "CampaignStatus",
+    "Draft",
+    "DraftStatus",
+    "EligibilityStatus",
+    "ProspectAssessment",
+    "SendAttempt",
+    "SendStatus",
+    "SuppressionEntry",
+    "Weakness",
+]

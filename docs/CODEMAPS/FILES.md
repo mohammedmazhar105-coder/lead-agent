@@ -53,10 +53,11 @@ app/
 │   │   ├── auth.py          # /api/auth/session|login|logout
 │   │   ├── data.py          # /api/health|overview|businesses|config|ai/status|providers
 │   │   ├── jobs.py          # /api/jobs, /api/jobs/{id}, /api/jobs/{id}/cancel
-│   │   └── actions.py       # /api/discovery|research|score|analyze, /api/export
+│   │   ├── actions.py       # /api/discovery|research|score|analyze, /api/export
+│   │   └── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/config)
 │   └── static/
-│       ├── index.html       # SPA shell (external script/link only)
-│       ├── styles.css       # design tokens (dark violet theme)
+│       ├── index.html       # SPA shell, 7-item sidebar (external script/link only)
+│       ├── styles.css       # design tokens (light theme, violet accent)
 │       └── app.js           # zero-build hash-router SPA
 ├── config/
 │   ├── __init__.py
@@ -65,12 +66,13 @@ app/
 │   └── defaults/
 │       ├── categories.json      # Business category mapping
 │       ├── opportunities.json   # Opportunity rules config
+│       ├── outreach.json        # Outreach drafting/compliance config
 │       ├── packages.json        # Package tiers + value_estimates
 │       ├── scoring.json         # Points, weights, classification bands
 │       └── signal_rules.json    # Regex extraction rules
 ├── database/
 │   ├── __init__.py
-│   ├── schema.py            # SCHEMA_SQL (7 tables + indexes)
+│   ├── schema.py            # SCHEMA_SQL (7 core tables + 5 outreach tables + indexes)
 │   ├── db.py                # Database (connect, foreign_keys, initialize)
 │   ├── dedup.py             # Normalizers + match_keys + find_existing_id
 │   └── repository.py        # Repository (parameterized SQL), row mappers
@@ -99,11 +101,20 @@ app/
 │   ├── ai.py                # AIAnalyzer (optional, off by default)
 │   ├── grounding.py         # validate_claims() — evidence enforcement
 │   └── packages.py          # select_package(), PackageChoice
-└── exporters/
+├── exporters/
+│   ├── __init__.py
+│   ├── leads.py             # build_lead_rows(), ROW_COLUMNS
+│   ├── csv_exporter.py      # export_csv()
+│   └── json_exporter.py     # export_json()
+└── outreach/                # Draft-first email outreach (opt-in, dashboard-facing)
     ├── __init__.py
-    ├── leads.py             # build_lead_rows(), ROW_COLUMNS
-    ├── csv_exporter.py      # export_csv()
-    └── json_exporter.py     # export_json()
+    ├── models.py            # enums + dataclasses (Campaign, Draft, assessment...)
+    ├── eligibility.py       # find_weaknesses(), assess_prospect(), summarize()
+    ├── drafting.py          # EmailDrafter, render_template_draft(), validate_draft()
+    ├── compliance.py        # footer, unsubscribe, normalize_email, check_compliance()
+    ├── providers.py         # Fake/SmtpEmailProvider, build_provider()
+    ├── store.py             # OutreachStore (parameterized outreach_* SQL)
+    └── service.py           # assess/campaigns/drafting/review/lifecycle/send orchestration
 ```
 
 ## tests/
@@ -120,10 +131,22 @@ tests/
 ├── test_exporters.py
 ├── test_extraction.py
 ├── test_opportunities.py
+├── test_outreach.py             # eligibility/drafting/providers/compliance
+├── test_outreach_lifecycle.py   # edit/regen/bulk/queue/status/reply/bounce + send gates
+├── test_outreach_service.py     # store + send/approve/suppression/audit flows
 ├── test_overpass.py
 ├── test_research.py
 ├── test_scoring.py
-└── test_scoring_reachability.py
+├── test_scoring_reachability.py
+├── dashboard/                   # dashboard unit + HTTP integration tests
+│   ├── conftest.py
+│   ├── test_api.py  test_config.py  test_http.py  test_jobs.py
+│   ├── test_json_utils.py  test_main.py  test_router.py  test_security.py
+│   ├── test_server.py  test_services.py  test_static.py
+│   └── test_outreach_api.py     # outreach API integration tests
+└── e2e/                         # Playwright browser tests
+    ├── conftest.py
+    └── test_dashboard_e2e.py
 ```
 
 Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
@@ -139,6 +162,9 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 | `app/database/repository.py` | All SQL is parameterized here |
 | `app/database/schema.py` | Single source of truth for the DB schema |
 | `app/dashboard/security.py` | Sessions, CSRF and bind guard — dashboard auth-critical |
+| `app/outreach/service.py` | Send gating (approval + env + quiet hours + hourly/daily limits + pacing/retry + compliance) — safety-critical |
+| `app/outreach/compliance.py` | Unsubscribe/footer + suppression enforcement — do not weaken |
+| `app/database/db.py` | `Database._migrate()` — additive, idempotent schema upgrades (do not drop user data) |
 | `app/config/defaults/*.json` | Tunables — edit here, not in code |
 
 ## Generated / Do Not Edit
