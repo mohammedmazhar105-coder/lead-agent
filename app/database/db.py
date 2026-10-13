@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from app.database.schema import SCHEMA_SQL
+from app.database.schema import SCHEMA_SQL, SCHEMA_VERSION
 
 # Columns that existed before outreach drafts gained the QUEUED/REPLIED/BOUNCED
 # statuses and the operator lifecycle timestamps (edited_at/queued_at/
@@ -41,16 +41,40 @@ class Database:
     def connection(self) -> sqlite3.Connection:
         return self._connection
 
+    @property
+    def schema_version(self) -> int:
+        """The on-disk schema version stored in SQLite's ``user_version``."""
+        return int(self._connection.execute("PRAGMA user_version").fetchone()[0])
+
     def initialize(self) -> None:
         """Create tables/indexes if they do not exist (idempotent).
 
         A final schema pass runs after :meth:`_migrate` so indexes dropped by a
-        rebuild are recreated.
+        rebuild are recreated. The applied version is then recorded so a future
+        release can detect (and refuse) a database written by newer code.
         """
         self._connection.executescript(SCHEMA_SQL)
         self._migrate()
         self._connection.executescript(SCHEMA_SQL)
+        self._record_schema_version()
         self._connection.commit()
+
+    def _record_schema_version(self) -> None:
+        """Validate and stamp ``PRAGMA user_version``.
+
+        A database from a newer release than this code understands is refused
+        rather than silently misread. ``SCHEMA_VERSION`` is an int constant, so
+        interpolating it into the statement carries no injection risk (the
+        pragma does not accept bound parameters).
+        """
+        current = self.schema_version
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"database schema version {current} is newer than supported "
+                f"{SCHEMA_VERSION}; upgrade Lead Agent before opening it"
+            )
+        if current != SCHEMA_VERSION:
+            self._connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def _migrate(self) -> None:
         """Rebuild ``outreach_drafts`` when it predates the current schema.

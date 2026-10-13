@@ -6,6 +6,7 @@ import pytest
 
 from app.database.db import Database
 from app.database.repository import Repository
+from app.database.schema import SCHEMA_VERSION
 from app.models import (
     Business,
     Classification,
@@ -34,6 +35,23 @@ def test_initialize_is_idempotent(db: Database) -> None:
     db.initialize()
     db.initialize()
     assert EXPECTED_TABLES.issubset(_table_names(db))
+
+
+def test_initialize_records_schema_version(db: Database) -> None:
+    assert db.schema_version == SCHEMA_VERSION
+
+
+def test_schema_version_is_stable_across_reinitialize(db: Database) -> None:
+    db.initialize()
+    db.initialize()
+    assert db.schema_version == SCHEMA_VERSION
+
+
+def test_newer_on_disk_schema_version_is_refused(db: Database) -> None:
+    db.connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    db.connection.commit()
+    with pytest.raises(RuntimeError):
+        db.initialize()
 
 
 def test_initialize_adds_research_outcomes_to_existing_db(db: Database) -> None:

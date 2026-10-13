@@ -1,6 +1,11 @@
-"""SQLite schema for Lead Agent Phase 1."""
+"""SQLite schema for Lead Agent."""
 
 from __future__ import annotations
+
+# On-disk schema version, recorded in SQLite's ``user_version`` pragma by
+# :class:`app.database.db.Database`. Bump when ``SCHEMA_SQL`` or a migration
+# changes the layout so a stale database is detected instead of misread.
+SCHEMA_VERSION = 1
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS businesses (
