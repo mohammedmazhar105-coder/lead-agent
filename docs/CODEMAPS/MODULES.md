@@ -1,4 +1,4 @@
-# Module Codemap — Lead Agent (Phase 1)
+# Module Codemap — Lead Agent
 
 Module-by-module reference: purpose, location, key files, public API, and
 dependencies. Signatures shown are the source's real entry points.
@@ -49,7 +49,7 @@ environment variables. Override path can be passed per loader.
 
 **Key files**:
 - `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes` plus indexes, and the outreach tables `outreach_campaigns`, `outreach_drafts`, `outreach_suppression`, `outreach_send_attempts`, `outreach_audit`.
-- `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`).
+- `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`, and a `schema_version` ledger recorded in SQLite `user_version`; refuses a database newer than `SCHEMA_VERSION`).
 - `dedup.py` — `normalize_name/normalize_domain/normalize_phone/phone_last10/normalize_address`, `match_keys(business)`, `find_existing_id(connection, keys)`.
 - `repository.py` — `Repository`, `utc_now()`, and row mappers; `upsert_business` and all reads/writes use parameterized SQL.
 

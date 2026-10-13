@@ -4,7 +4,7 @@ Guidance for AI coding agents working in this repository.
 
 ## Project
 
-Lead Agent (Phase 1) is a Python/SQLite CLI for local B2B lead **discovery,
+Lead Agent is a Python/SQLite CLI for local B2B lead **discovery,
 research, scoring and export** for appointment-based businesses (US/UK). See
 `README.md` for the product overview and `app/` for the code layout.
 
@@ -46,12 +46,30 @@ research, scoring and export** for appointment-based businesses (US/UK). See
 
 ## Do not break (security & ethics)
 
+The authoritative, precedence rules live in the project skill
+`.opencode/skills/lead-agent-invariants/SKILL.md` (always loaded via
+`instructions`). Summary:
+
 - SSRF protections and `robots.txt` handling in `app/research/fetcher.py`.
 - Evidence grounding: every signal carries evidence; AI confidence is capped at
-  `INFERRED`. No invented facts.
-- No outreach/messaging, no contact harvesting, no CAPTCHA/auth bypass.
-- No paid APIs. AI is optional and local/free only (e.g. Ollama); never run AI
-  over the whole dataset without confirming scope and cost first.
+  `INFERRED`. No invented facts. Distinguish verified / inferred / unknown.
+- No contact harvesting or social-graph scraping; no CAPTCHA/auth bypass.
+- No paid APIs or external services without explicit approval. AI is optional and
+  local/free only (e.g. Ollama); never run AI over the whole dataset without
+  confirming scope and cost first.
+- Outreach is gated and draft-first: separate draft approval and explicit
+  campaign authorization are required before any send; all sends go through
+  `app.outreach`. Real bulk sending stays disabled until the provider is
+  verified and the campaign is authorized. Tests never send real email.
+
+## Skill policy
+
+- The project takes precedence over generic ECC skills. Skills that would bypass
+  the invariants above (paid APIs, harvesting, social-graph scraping, or
+  ungated sending) are denied in `.opencode/opencode.json` under
+  `permission.skill`. Do not work around a denial.
+- `tests/test_project_policy.py` enforces that the deny list and the invariants
+  skill stay in place. Keep them in sync when the policy changes.
 
 ## Never touch
 

@@ -1,4 +1,4 @@
-# File Codemap — Lead Agent (Phase 1)
+# File Codemap — Lead Agent
 
 Directory and file reference. Paths are relative to the repository root.
 
@@ -73,7 +73,7 @@ app/
 ├── database/
 │   ├── __init__.py
 │   ├── schema.py            # SCHEMA_SQL (7 core tables + 5 outreach tables + indexes)
-│   ├── db.py                # Database (connect, foreign_keys, initialize)
+│   ├── db.py                # Database (connect, foreign_keys, initialize, schema_version ledger)
 │   ├── dedup.py             # Normalizers + match_keys + find_existing_id
 │   └── repository.py        # Repository (parameterized SQL), row mappers
 ├── discovery/
@@ -164,7 +164,7 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 | `app/dashboard/security.py` | Sessions, CSRF and bind guard — dashboard auth-critical |
 | `app/outreach/service.py` | Send gating (approval + env + quiet hours + hourly/daily limits + pacing/retry + compliance) — safety-critical |
 | `app/outreach/compliance.py` | Unsubscribe/footer + suppression enforcement — do not weaken |
-| `app/database/db.py` | `Database._migrate()` — additive, idempotent schema upgrades (do not drop user data) |
+| `app/database/db.py` | `Database._migrate()` — additive, idempotent schema upgrades (never drop user data); `schema_version` ledger via SQLite `user_version` |
 | `app/config/defaults/*.json` | Tunables — edit here, not in code |
 
 ## Generated / Do Not Edit

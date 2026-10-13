@@ -4,6 +4,7 @@
   "instructions": [
     "AGENTS.md",
     ".opencode/instructions/INSTRUCTIONS.md",
+    ".opencode/skills/lead-agent-invariants/SKILL.md",
     "skills/tdd-workflow/SKILL.md",
     "skills/security-review/SKILL.md",
     "skills/coding-standards/SKILL.md",
@@ -452,6 +453,21 @@
     }
   },
   "permission": {
-    "mcp_*": "ask"
+    "mcp_*": "ask",
+    "skill": {
+      "*": "allow",
+      "lead-intelligence": "deny",
+      "connections-optimizer": "deny",
+      "social-graph-ranker": "deny",
+      "investor-outreach": "deny",
+      "email-ops": "deny",
+      "messages-ops": "deny",
+      "mailtrap-email-integration": "deny",
+      "social-publisher": "deny",
+      "exa-search": "deny",
+      "deep-research": "deny",
+      "x-api": "deny",
+      "data-scraper-agent": "deny"
+    }
   }
 }

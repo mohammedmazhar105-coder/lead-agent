@@ -1,4 +1,4 @@
-# Architecture Codemap — Lead Agent (Phase 1)
+# Architecture Codemap — Lead Agent
 
 High-level overview of the Lead Agent system: a local, single-user Python/SQLite
 engine for B2B lead **discovery, research, scoring, analysis and export** for

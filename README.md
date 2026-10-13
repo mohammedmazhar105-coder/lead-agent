@@ -1,11 +1,12 @@
-# Lead Agent — Phase 1
+# Lead Agent
 
 Local B2B **lead discovery, research, scoring and export** for appointment-based
 businesses (salons, med spas, wellness studios) in the US and UK.
 
-Phase 1 is a Python/SQLite CLI. It discovers businesses, fetches their public
+The core is a Python/SQLite CLI. It discovers businesses, fetches their public
 websites politely, extracts evidence-backed signals, scores them, recommends an
-automation package and exports the results to CSV/JSON.
+automation package and exports the results to CSV/JSON. An optional local
+dashboard adds a gated, draft-first outreach workflow over the same engine.
 
 ## What it deliberately does NOT do
 
@@ -210,7 +211,7 @@ Configure with the `LEAD_AGENT_OUTREACH_*` variables in `.env.example`.
 ## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q                                 # 501 tests
+.\.venv\Scripts\python.exe -m pytest -q                                 # unit + integration tests
 .\.venv\Scripts\python.exe -m pytest -q --cov=app                       # coverage
 .\.venv\Scripts\ruff.exe check app tests                                # lint
 .\.venv\Scripts\python.exe -m mypy app                                  # types
