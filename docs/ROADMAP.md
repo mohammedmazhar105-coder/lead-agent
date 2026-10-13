@@ -52,22 +52,31 @@ not installed. See `docs/TOOLING.md`.
 - **Candidate re-review** (Graphify, AgentSkills, Memanto, Ponytail,
   Agent-Reach): verdicts below; none installed.
 
+## Recently landed (reliability pass)
+
+- **Unclosed-SQLite `ResourceWarning` fixed at the source.** `Database` now
+  releases its connection from `__del__` when a caller drops it without calling
+  `close()`, so Python 3.14's `ResourceWarning: unclosed database` no longer
+  appears intermittently during the run. Explicit `close()` and the
+  context-manager protocol remain the deterministic path; `close()` is
+  idempotent, so the safety net never double-frees. Regression test:
+  `tests/test_database.py::test_database_releases_connection_when_garbage_collected`.
+
 ## Engineering backlog (ordered)
 
 1. **Run CI on GitHub.** `.github/workflows/ci.yml` is authored (ruff + mypy +
    pytest/coverage, plus a separate browser E2E job) but has not yet executed on
    a GitHub runner — it needs a first push to confirm the Ubuntu/Python 3.13
-   environment matches local (Windows/Python 3.14) expectations.
-2. **Close leaked SQLite connections in tests.** On Python 3.14 the suite emits
-   `ResourceWarning: unclosed database in <sqlite3.Connection object>`. Benign
-   (GC finalises them) but noisy; ensure every test closes its `Database`/
-   connection.
-3. **Packaging decision.** There is no `[project]` table or console script.
-   Add packaging *only* if distributing/installing the CLI is a real
-   requirement — the current design is deliberately lightweight and run via
-   `python main.py`.
-4. **Codemap refresh automation.** Keep `docs/CODEMAPS/` and the Archify diagram
+   environment matches local (Windows/Python 3.14) expectations. YAML is not
+   machine-validated locally (no `pyyaml`/`jsonschema`).
+2. **Packaging decision — decided (not needed).** No `[project]` table or console
+   script is added: the tool is deliberately lightweight and run via
+   `python main.py`. Revisit only if distributing/installing the CLI on another
+   machine becomes a real requirement.
+3. **Codemap refresh automation.** Keep `docs/CODEMAPS/` and the Archify diagram
    in step with structural changes via `/update-codemaps` and `docs/TOOLING.md`.
+   (The `Database.__del__` safety net above is not structural, so the codemaps
+   are unchanged.)
 
 ## Candidate integrations (evaluated, not installed)
 

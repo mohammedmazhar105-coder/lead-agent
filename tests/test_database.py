@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import sqlite3
 
 import pytest
@@ -375,6 +376,21 @@ def test_foreign_key_constraints_enforced(db: Database) -> None:
                 " evidence, confidence, source_url, source_type, observed_at)"
                 " VALUES (9999, NULL, 'scale', 'k', 'v', 'e', 'VERIFIED', '', '', '')"
             )
+
+
+def test_database_releases_connection_when_garbage_collected() -> None:
+    # Regression: a Database dropped without close() must release its SQLite
+    # handle on collection, otherwise Python 3.14's sqlite3 emits a
+    # ResourceWarning ("unclosed database") during the test run.
+    database = Database(":memory:")
+    database.initialize()
+    connection = database.connection
+
+    del database
+    gc.collect()
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("SELECT 1")
 
 
 def _table_names(db: Database) -> set[str]:

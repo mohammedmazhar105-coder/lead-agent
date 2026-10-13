@@ -108,6 +108,18 @@ class Database:
     def close(self) -> None:
         self._connection.close()
 
+    def __del__(self) -> None:
+        # Best-effort safety net for callers that drop a Database without
+        # closing it. Explicit ``close`` (or the context-manager protocol) is
+        # still preferred for deterministic release; this only keeps an
+        # abandoned connection from emitting a ResourceWarning when garbage
+        # collected (Python 3.14 surfaces that as suite noise). ``close`` is
+        # idempotent, so double-closing after an explicit close is harmless.
+        try:
+            self._connection.close()
+        except Exception:  # noqa: BLE001 - __del__ must never raise
+            pass
+
     def __enter__(self) -> Database:
         return self
 
