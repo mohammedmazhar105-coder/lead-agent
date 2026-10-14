@@ -71,3 +71,35 @@ jobs:
         run: python -m playwright install --with-deps chromium
       - name: Run E2E tests
         run: python -m pytest tests/e2e -q
+
+  ubuntu26-compat:
+    # TEMPORARY compatibility probe (see actions/runner-images#14748):
+    # ubuntu-latest migrates from Ubuntu 24.04 to Ubuntu 26.04 between
+    # 2026-10-19 and 2026-11-19. This job runs the same lint/type, coverage,
+    # and browser E2E commands on the explicit ubuntu-26.04 image so
+    # incompatibilities surface before the label flips. It is non-blocking so
+    # the three required checks above stay stable. Remove once ubuntu-latest
+    # resolves to Ubuntu 26.04 and the required jobs are green on it.
+    name: Ubuntu 26.04 compatibility (temporary)
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Ruff
+        run: ruff check app tests
+      - name: Mypy
+        run: mypy app
+      - name: Pytest with coverage
+        run: python -m pytest --ignore=tests/e2e --cov=app --cov-report=term-missing
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Run E2E tests
+        run: python -m pytest tests/e2e -q
