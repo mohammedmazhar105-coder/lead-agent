@@ -23,6 +23,7 @@ from app.outreach.compliance import (
     build_unsubscribe_url,
     check_compliance,
     is_valid_email,
+    normalize_email,
     render_footer,
 )
 from app.outreach.drafting import (
@@ -32,6 +33,11 @@ from app.outreach.drafting import (
     validate_draft,
 )
 from app.outreach.eligibility import assess_prospect, summarize
+from app.outreach.followups import (
+    add_days,
+    followup_settings,
+    render_template_followup,
+)
 from app.outreach.models import (
     Campaign,
     CampaignStatus,
@@ -41,6 +47,7 @@ from app.outreach.models import (
     ProspectAssessment,
     SendAttempt,
     SendStatus,
+    SuppressionEntry,
 )
 from app.outreach.providers import EmailProvider, OutgoingMessage, SendResult, build_provider
 from app.outreach.store import OutreachStore
@@ -101,6 +108,27 @@ def _is_quiet_hours(now_iso: str, settings: Settings) -> bool:
     if start < end:
         return start <= hour < end
     return hour >= start or hour < end
+
+
+def _is_due(draft: Draft, now_iso: str) -> bool:
+    """Whether a draft's due date has arrived (empty ``due_at`` means now).
+
+    Follow-ups carry a ``due_at`` set when they are scheduled; the initial
+    outreach draft has no due date and is always eligible. Both timestamps use
+    the same ISO-8601 form as :func:`utc_now`, so this is a safe comparison.
+    """
+    if not draft.due_at:
+        return True
+    try:
+        due = datetime.fromisoformat(draft.due_at)
+        now = datetime.fromisoformat(now_iso)
+    except (TypeError, ValueError):
+        return True
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    return now >= due
 
 
 def _send_with_retry(
@@ -525,6 +553,7 @@ def mark_replied(store: OutreachStore, draft_id: int, *, note: str = "") -> Draf
     store.record_audit(
         "draft_replied", entity_type="draft", entity_id=draft_id, detail={"note": note}
     )
+    cancel_followups(store, draft_id, reason="replied")
     return updated
 
 
@@ -542,7 +571,200 @@ def mark_bounced(store: OutreachStore, draft_id: int, *, note: str = "") -> Draf
     store.record_audit(
         "draft_bounced", entity_type="draft", entity_id=draft_id, detail={"note": note}
     )
+    cancel_followups(store, draft_id, reason="bounced")
     return updated
+
+
+def schedule_followup(
+    store: OutreachStore,
+    repository: Repository,
+    settings: Settings,
+    parent_draft_id: int,
+    *,
+    now: str | None = None,
+) -> Draft | None:
+    """Schedule the next follow-up for an already-sent draft.
+
+    The follow-up is a new, independent draft at ``step = parent.step + 1`` that
+    restates the parent's own evidence (no new facts). It returns the existing
+    draft when one is already scheduled (idempotent), ``None`` when nothing
+    should be scheduled (follow-ups disabled by step cap, no recipient, or a
+    suppressed address), and raises ``ValueError`` when the parent was never
+    sent or follow-ups are disabled in configuration.
+    """
+    parent = store.get_draft(parent_draft_id)
+    if parent is None:
+        raise LookupError(f"draft {parent_draft_id} not found")
+    config = load_outreach(settings.outreach_file or None)
+    options = followup_settings(config)
+    if not options["enabled"]:
+        raise ValueError("follow-ups are disabled in configuration")
+    next_step = parent.step + 1
+    if next_step > options["max_steps"]:
+        store.record_audit(
+            "followup_skipped_max_steps", entity_type="draft", entity_id=parent_draft_id,
+            detail={"step": next_step, "max_steps": options["max_steps"]},
+        )
+        return None
+    if parent.status is not DraftStatus.SENT:
+        raise ValueError(
+            f"draft {parent_draft_id} must be sent before a follow-up can be scheduled"
+        )
+    email = parent.recipient_email.strip()
+    if not email or not is_valid_email(email):
+        store.record_audit(
+            "followup_skipped_no_recipient", entity_type="draft",
+            entity_id=parent_draft_id, detail={"step": next_step},
+        )
+        return None
+    if store.is_suppressed(email):
+        store.record_audit(
+            "followup_skipped_suppressed", entity_type="draft", entity_id=parent_draft_id,
+            detail={"step": next_step, "email": normalize_email(email)},
+        )
+        return None
+    if parent.business_id is None or parent.campaign_id is None:
+        raise ValueError(f"draft {parent_draft_id} is missing a business or campaign")
+    existing = store.draft_for(parent.campaign_id, parent.business_id, next_step)
+    if existing is not None:
+        return existing
+    business = repository.get_business(parent.business_id)
+    if business is None:
+        raise LookupError(f"business {parent.business_id} not found")
+    campaign = store.get_campaign(parent.campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {parent.campaign_id} not found")
+    content = render_template_followup(
+        business,
+        parent,
+        campaign,
+        step=next_step,
+        subject_prefix=str(options["subject_prefix"]),
+    )
+    validation = validate_draft(
+        content,
+        business=business,
+        assessment=_assessment_from_draft(parent),
+        campaign=campaign,
+        config=config,
+    )
+    now_iso = now or utc_now()
+    followup = Draft(
+        campaign_id=parent.campaign_id,
+        business_id=parent.business_id,
+        recipient_email=parent.recipient_email,
+        recipient_source=parent.recipient_source,
+        subject=content.subject,
+        body=content.body,
+        status=DraftStatus.DRAFT,
+        model=content.model,
+        confidence=content.confidence,
+        weakness_summary=parent.weakness_summary,
+        evidence=parent.evidence,
+        validation=validation.problems,
+        ungrounded_claims=validation.ungrounded,
+        step=next_step,
+        follow_up_of=parent.id,
+        due_at=add_days(now_iso, int(options["delay_days"])),
+    )
+    saved = store.upsert_draft(followup)
+    assert saved.id is not None
+    store.record_audit(
+        "followup_scheduled", entity_type="draft", entity_id=saved.id,
+        detail={"parent_id": parent.id, "step": next_step, "due_at": saved.due_at},
+    )
+    return saved
+
+
+def schedule_followups_for_campaign(
+    store: OutreachStore,
+    repository: Repository,
+    settings: Settings,
+    campaign_id: int,
+    *,
+    now: str | None = None,
+) -> list[Draft]:
+    """Schedule the next follow-up for every sent draft in a campaign.
+
+    Already-scheduled follow-ups are returned as-is (idempotent); drafts that
+    have exhausted their step budget, have no recipient, or whose recipient is
+    suppressed are skipped.
+    """
+    campaign = store.get_campaign(campaign_id)
+    if campaign is None:
+        raise LookupError(f"campaign {campaign_id} not found")
+    produced: list[Draft] = []
+    for draft in store.list_drafts(campaign_id=campaign_id, status=DraftStatus.SENT):
+        assert draft.id is not None
+        scheduled = schedule_followup(store, repository, settings, draft.id, now=now)
+        if scheduled is not None:
+            produced.append(scheduled)
+    return produced
+
+
+def cancel_followups(
+    store: OutreachStore, parent_draft_id: int, *, reason: str = ""
+) -> list[Draft]:
+    """Reject every pending follow-up scheduled directly off ``parent_draft_id``.
+
+    Only immediate children that are still actionable (not SENT/REPLIED/BOUNCED/
+    SUPPRESSED or already REJECTED) are cancelled, so a reply or bounce never
+    touches an already-delivered message or an unrelated draft.
+    """
+    cancelled: list[Draft] = []
+    for child in store.list_drafts(follow_up_of=parent_draft_id):
+        if child.id is None:
+            continue
+        if child.status in _TERMINAL_DRAFT_STATUSES or child.status is DraftStatus.REJECTED:
+            continue
+        updated = store.set_draft_status(child.id, DraftStatus.REJECTED)
+        if updated is None:
+            continue
+        store.record_audit(
+            "followup_cancelled", entity_type="draft", entity_id=child.id,
+            detail={"parent_id": parent_draft_id, "reason": reason},
+        )
+        cancelled.append(updated)
+    return cancelled
+
+
+def cancel_followups_for_email(
+    store: OutreachStore, email: str, *, reason: str = ""
+) -> list[Draft]:
+    """Reject every pending draft (any step) addressed to ``email``."""
+    cancelled: list[Draft] = []
+    for draft in store.list_drafts_for_recipient(email):
+        if draft.id is None:
+            continue
+        if draft.status in _TERMINAL_DRAFT_STATUSES or draft.status is DraftStatus.REJECTED:
+            continue
+        updated = store.set_draft_status(draft.id, DraftStatus.REJECTED)
+        if updated is None:
+            continue
+        store.record_audit(
+            "followup_cancelled", entity_type="draft", entity_id=draft.id,
+            detail={"reason": reason, "via": "email"},
+        )
+        cancelled.append(updated)
+    return cancelled
+
+
+def suppress_recipient(
+    store: OutreachStore, email: str, *, reason: str = "opt_out", note: str = ""
+) -> SuppressionEntry:
+    """Suppress an address and cancel any pending drafts to it.
+
+    This is the single opt-out entry point: it records the suppression and
+    rejects all not-yet-sent drafts (including scheduled follow-ups) so a
+    suppressed recipient can never be contacted again.
+    """
+    entry = store.add_suppression(normalize_email(email), reason=reason, note=note)
+    cancelled = cancel_followups_for_email(store, email, reason=reason)
+    store.record_audit(
+        "recipient_suppressed", entity_type="suppression", entity_id=entry.id,
+        detail={"reason": reason, "cancelled": len(cancelled)},
+    )
+    return entry
 
 
 def import_recipient(
@@ -664,6 +886,12 @@ def send_campaign(
                 detail={"campaign_id": campaign_id},
             )
             continue
+        if not _is_due(draft, now_iso):
+            store.record_audit(
+                "send_skipped_not_due", entity_type="draft", entity_id=draft.id,
+                detail={"campaign_id": campaign_id, "due_at": draft.due_at},
+            )
+            continue
         blocked = _preflight_block(store, settings, draft, sending_enabled)
         if blocked is not None:
             attempts.append(_record(store, draft, transport.name, SendStatus.BLOCKED, "", blocked))
@@ -757,6 +985,8 @@ __all__ = [
     "approve_draft",
     "assess",
     "bulk_review",
+    "cancel_followups",
+    "cancel_followups_for_email",
     "compose_outgoing",
     "create_campaign",
     "edit_draft",
@@ -767,6 +997,9 @@ __all__ = [
     "queue_campaign",
     "regenerate_draft",
     "reject_draft",
+    "schedule_followup",
+    "schedule_followups_for_campaign",
     "send_campaign",
     "set_campaign_status",
+    "suppress_recipient",
 ]

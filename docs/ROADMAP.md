@@ -15,7 +15,8 @@ not installed. See `docs/TOOLING.md`.
   analyze → show/export`, driven by the CLI (`main.py`) and an optional local
   dashboard (`python -m app.dashboard`).
 - Gated, draft-first outreach in `app/outreach/` (sending hard-disabled by
-  default; requires an explicit enable plus per-campaign approval).
+  default; requires an explicit enable plus per-campaign approval), including
+  suppression-aware follow-up drafting with reply/bounce cancellation.
 - Invariants enforced by `.opencode/skills/lead-agent-invariants/SKILL.md`, the
   `permission.skill` deny list, and `tests/test_project_policy.py`.
 
@@ -61,6 +62,31 @@ not installed. See `docs/TOOLING.md`.
   context-manager protocol remain the deterministic path; `close()` is
   idempotent, so the safety net never double-frees. Regression test:
   `tests/test_database.py::test_database_releases_connection_when_garbage_collected`.
+
+## Recently landed (follow-up management pass)
+
+- **Suppression-aware follow-up management.** Generation of follow-up drafts a
+  configurable number of days after a sent parent (default 3 days, up to a max
+  step count), with a due-time gate that holds a draft until `due_at` passes.
+  Scheduling is idempotent per `(campaign, business, step)` and is skipped with
+  an audit trail when the recipient is missing or suppressed. Replies and
+  bounces cancel a recipient's pending follow-ups, and `suppress_recipient`
+  cancels pending follow-ups on opt-out. Config defaults live in
+  `app/config/defaults/outreach.json` (`followups` block); logic in
+  `app/outreach/followups.py` and `app/outreach/service.py`; dashboard endpoints
+  `POST /api/outreach/drafts/{id}/followups`,
+  `POST /api/outreach/drafts/{id}/followups/cancel`, and
+  `POST /api/outreach/campaigns/{id}/followups`.
+- **Schema v2.** `outreach_drafts` gained `step`, `follow_up_of`, and `due_at`,
+  with the uniqueness key widened to `(campaign_id, business_id, step)`. The
+  migration is additive and dynamic (column intersection), so databases behind
+  by only the follow-up columns (or further) upgrade in place. The rename runs
+  with `legacy_alter_table` enabled so it does not rewrite
+  `outreach_send_attempts`'s foreign key to the temporary table name. Regression
+  tests: `tests/test_outreach_followups.py`,
+  `tests/test_outreach_lifecycle.py::test_schema_behind_only_by_followup_columns_is_migrated`,
+  and
+  `tests/test_outreach_lifecycle.py::test_migration_keeps_send_attempt_foreign_key_resolvable`.
 
 ## Engineering backlog (ordered)
 

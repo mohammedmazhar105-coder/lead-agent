@@ -5,7 +5,7 @@ from __future__ import annotations
 # On-disk schema version, recorded in SQLite's ``user_version`` pragma by
 # :class:`app.database.db.Database`. Bump when ``SCHEMA_SQL`` or a migration
 # changes the layout so a stale database is detected instead of misread.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS businesses (
@@ -175,7 +175,10 @@ CREATE TABLE IF NOT EXISTS outreach_drafts (
     queued_at            TEXT NOT NULL DEFAULT '',
     replied_at           TEXT NOT NULL DEFAULT '',
     bounced_at           TEXT NOT NULL DEFAULT '',
-    UNIQUE (campaign_id, business_id)
+    step                 INTEGER NOT NULL DEFAULT 0,
+    follow_up_of         INTEGER,
+    due_at               TEXT NOT NULL DEFAULT '',
+    UNIQUE (campaign_id, business_id, step)
 );
 CREATE INDEX IF NOT EXISTS idx_outreach_drafts_campaign
     ON outreach_drafts(campaign_id);
@@ -183,6 +186,8 @@ CREATE INDEX IF NOT EXISTS idx_outreach_drafts_status
     ON outreach_drafts(status);
 CREATE INDEX IF NOT EXISTS idx_outreach_drafts_business
     ON outreach_drafts(business_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_follow_up
+    ON outreach_drafts(follow_up_of);
 
 CREATE TABLE IF NOT EXISTS outreach_suppression (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

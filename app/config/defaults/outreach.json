@@ -85,5 +85,11 @@
       "Never miss a booking again."
     ],
     "max_subject_chars": 150
+  },
+  "followups": {
+    "enabled": true,
+    "delay_days": 3,
+    "max_steps": 2,
+    "subject_prefix": "Re: "
   }
 }

@@ -7,20 +7,24 @@ from pathlib import Path
 
 from app.database.schema import SCHEMA_SQL, SCHEMA_VERSION
 
-# Columns that existed before outreach drafts gained the QUEUED/REPLIED/BOUNCED
-# statuses and the operator lifecycle timestamps (edited_at/queued_at/
-# replied_at/bounced_at). Used only to copy rows forward during the additive
-# rebuild below; the new columns fall back to their DDL defaults.
-_LEGACY_DRAFT_COLUMNS = (
-    "id, campaign_id, business_id, recipient_email, recipient_email_norm, "
-    "recipient_source, subject, body, status, model, confidence, "
-    "weakness_summary, evidence_json, validation_json, ungrounded_json, "
-    "created_at, updated_at, approved_at, sent_at"
-)
+# The follow-up columns are the newest addition to ``outreach_drafts``. Their
+# presence (``follow_up_of`` in particular) marks a drafts table that matches the
+# current layout; anything older is rebuilt during :meth:`Database._migrate`.
+_FOLLOWUP_MARKER_COLUMN = "follow_up_of"
 
 
 def _drafts_schema_current(table_sql: str) -> bool:
-    return "'REPLIED'" in table_sql and "edited_at" in table_sql
+    return (
+        "'REPLIED'" in table_sql
+        and "edited_at" in table_sql
+        and _FOLLOWUP_MARKER_COLUMN in table_sql
+    )
+
+
+def _table_columns(connection: sqlite3.Connection, table: str) -> list[str]:
+    """Return the column names of ``table`` (empty if it does not exist)."""
+    rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+    return [str(row[1]) for row in rows]
 
 
 class Database:
@@ -49,11 +53,12 @@ class Database:
     def initialize(self) -> None:
         """Create tables/indexes if they do not exist (idempotent).
 
-        A final schema pass runs after :meth:`_migrate` so indexes dropped by a
-        rebuild are recreated. The applied version is then recorded so a future
-        release can detect (and refuse) a database written by newer code.
+        Any stale ``outreach_drafts`` table is rebuilt first, then the full
+        schema (including indexes) is applied, and finally the applied version is
+        recorded so a future release can detect (and refuse) a database written
+        by newer code. Migrating before the script matters because a stale table
+        can lack columns that newer indexes reference.
         """
-        self._connection.executescript(SCHEMA_SQL)
         self._migrate()
         self._connection.executescript(SCHEMA_SQL)
         self._record_schema_version()
@@ -81,8 +86,18 @@ class Database:
 
         SQLite cannot alter a CHECK constraint in place, so an outdated drafts
         table is renamed, recreated from the current schema and its rows copied
-        forward. The rebuild is additive: legacy rows keep every original value
-        and new columns take their defaults.
+        forward. The rebuild is additive: only columns shared by the legacy and
+        current tables are copied (so every original value survives) and any new
+        column takes its DDL default. Intersecting columns dynamically means a
+        table one migration behind (for example missing only the follow-up
+        columns) is handled without a per-version code path.
+
+        The rename runs with ``legacy_alter_table`` enabled so SQLite leaves
+        other tables' ``REFERENCES`` clauses untouched. Otherwise the rename
+        would rewrite ``outreach_send_attempts.draft_id`` to point at the
+        temporary ``outreach_drafts_legacy`` name, and dropping that table at
+        the end of the migration would leave an upgraded database unable to
+        record any further send attempts.
         """
         row = self._connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='outreach_drafts'"
@@ -91,19 +106,25 @@ class Database:
             return
         self._connection.commit()
         self._connection.execute("PRAGMA foreign_keys = OFF")
+        self._connection.execute("PRAGMA legacy_alter_table = ON")
         try:
             self._connection.executescript(
                 "ALTER TABLE outreach_drafts RENAME TO outreach_drafts_legacy;"
             )
             self._connection.executescript(SCHEMA_SQL)
+            target = _table_columns(self._connection, "outreach_drafts")
+            legacy = set(_table_columns(self._connection, "outreach_drafts_legacy"))
+            copy_columns = [name for name in target if name in legacy]
+            column_list = ", ".join(copy_columns)
             self._connection.execute(
-                f"INSERT INTO outreach_drafts ({_LEGACY_DRAFT_COLUMNS}) "
-                f"SELECT {_LEGACY_DRAFT_COLUMNS} FROM outreach_drafts_legacy"
+                f"INSERT INTO outreach_drafts ({column_list}) "  # noqa: S608
+                f"SELECT {column_list} FROM outreach_drafts_legacy"  # noqa: S608
             )
             self._connection.execute("DROP TABLE outreach_drafts_legacy")
             self._connection.commit()
         finally:
             self._connection.execute("PRAGMA foreign_keys = ON")
+            self._connection.execute("PRAGMA legacy_alter_table = OFF")
 
     def close(self) -> None:
         self._connection.close()

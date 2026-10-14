@@ -10,11 +10,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.defaults import load_outreach
 from app.dashboard.http import Request, Response
 from app.dashboard.json_utils import to_jsonable
 from app.dashboard.router import Handler
 from app.outreach import service
-from app.outreach.compliance import is_valid_email, normalize_email
+from app.outreach.compliance import is_valid_email
+from app.outreach.followups import followup_settings
 from app.outreach.models import CampaignStatus, Draft
 from app.outreach.store import OutreachStore
 
@@ -91,6 +93,7 @@ def _draft_payload(
 def outreach_config(app: DashboardApp) -> Handler:
     def handler(request: Request) -> Response:
         settings = app.engine_settings
+        followups = followup_settings(load_outreach(settings.outreach_file or None))
         return Response.json(
             {
                 "sending_enabled": settings.outreach_sending_enabled,
@@ -109,6 +112,11 @@ def outreach_config(app: DashboardApp) -> Handler:
                 "physical_address_configured": bool(settings.outreach_physical_address),
                 "unsubscribe_configured": bool(settings.outreach_unsubscribe_base_url),
                 "ai_enabled": settings.ai_enabled,
+                "followups": {
+                    "enabled": followups["enabled"],
+                    "delay_days": followups["delay_days"],
+                    "max_steps": followups["max_steps"],
+                },
             }
         )
 
@@ -461,6 +469,84 @@ def queue_campaign(app: DashboardApp) -> Handler:
     return handler
 
 
+def schedule_followup(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        draft_id = _path_id(request)
+        if draft_id < 0:
+            return Response.error(400, "invalid draft id")
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            try:
+                draft = service.schedule_followup(
+                    store, repository, app.engine_settings, draft_id
+                )
+            except ValueError as exc:
+                return Response.error(409, str(exc))
+            except LookupError:
+                return Response.error(404, "draft not found")
+            if draft is None:
+                return Response.json({"scheduled": False, "draft": None})
+            out = _draft_payload(
+                app.engine_settings,
+                draft,
+                business_name=_business_name(repository, draft.business_id),
+            )
+        return Response.json({"scheduled": True, "draft": out}, status=201)
+
+    return handler
+
+
+def schedule_campaign_followups(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        campaign_id = _path_id(request)
+        if campaign_id < 0:
+            return Response.error(400, "invalid campaign id")
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            try:
+                drafts = service.schedule_followups_for_campaign(
+                    store, repository, app.engine_settings, campaign_id
+                )
+            except LookupError:
+                return Response.error(404, "campaign not found")
+            payload = [
+                _draft_payload(
+                    app.engine_settings,
+                    d,
+                    business_name=_business_name(repository, d.business_id),
+                )
+                for d in drafts
+            ]
+        return Response.json({"drafts": payload})
+
+    return handler
+
+
+def cancel_followups(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        draft_id = _path_id(request)
+        if draft_id < 0:
+            return Response.error(400, "invalid draft id")
+        payload = _json_object(request)
+        reason = str(payload.get("reason", "")) if isinstance(payload, dict) else ""
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            if store.get_draft(draft_id) is None:
+                return Response.error(404, "draft not found")
+            cancelled = service.cancel_followups(store, draft_id, reason=reason)
+            out = [
+                _draft_payload(
+                    app.engine_settings,
+                    d,
+                    business_name=_business_name(repository, d.business_id),
+                )
+                for d in cancelled
+            ]
+        return Response.json({"cancelled": out})
+
+    return handler
+
+
 def set_campaign_status(app: DashboardApp) -> Handler:
     def handler(request: Request) -> Response:
         campaign_id = _path_id(request)
@@ -527,8 +613,9 @@ def add_suppression(app: DashboardApp) -> Handler:
             return Response.error(400, "a valid email is required")
         with app.open_engine() as repository:
             store = OutreachStore(repository.db)
-            entry = store.add_suppression(
-                normalize_email(email),
+            entry = service.suppress_recipient(
+                store,
+                email,
                 reason=str(payload.get("reason", "manual")),
                 note=str(payload.get("note", "")),
             )
@@ -603,6 +690,18 @@ def register(router: Router, app: DashboardApp) -> None:
     router.post(
         "/api/outreach/drafts/{id}/bounce",
         app.guard(mark_draft_bounced(app), csrf=True),
+    )
+    router.post(
+        "/api/outreach/drafts/{id}/followups",
+        app.guard(schedule_followup(app), csrf=True),
+    )
+    router.post(
+        "/api/outreach/drafts/{id}/followups/cancel",
+        app.guard(cancel_followups(app), csrf=True),
+    )
+    router.post(
+        "/api/outreach/campaigns/{id}/followups",
+        app.guard(schedule_campaign_followups(app), csrf=True),
     )
     router.post(
         "/api/outreach/drafts/bulk", app.guard(bulk_review(app), csrf=True)

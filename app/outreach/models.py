@@ -118,6 +118,13 @@ class Draft:
     queued_at: str = ""
     replied_at: str = ""
     bounced_at: str = ""
+    # Follow-up scheduling. The initial outreach draft is step ``0`` and each
+    # follow-up increments the step. ``due_at`` is the earliest ISO-8601 time the
+    # draft may be sent (empty means immediately eligible); ``follow_up_of`` soft
+    # links a follow-up back to the draft it follows up on.
+    step: int = 0
+    due_at: str = ""
+    follow_up_of: int | None = None
 
 
 @dataclass(frozen=True)

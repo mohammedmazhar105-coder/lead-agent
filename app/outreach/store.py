@@ -108,11 +108,13 @@ class OutreachStore:
     # --- drafts ---------------------------------------------------------
 
     def upsert_draft(self, draft: Draft) -> Draft:
-        """Insert or update the draft for (campaign, business), keeping its id.
+        """Insert or update the draft for (campaign, business, step), keeping id.
 
         Regenerating never resurrects a terminal draft: a row already in
         ``SENT``/``REPLIED``/``BOUNCED``/``SUPPRESSED`` keeps that status even if
-        its content is regenerated, so a send can never be replayed.
+        its content is regenerated, so a send can never be replayed. The step is
+        part of the identity: the initial draft is step ``0`` and each follow-up
+        gets its own row.
         """
         now = utc_now()
         self.connection.execute(
@@ -122,9 +124,11 @@ class OutreachStore:
                 recipient_source, subject, body, status, model, confidence,
                 weakness_summary, evidence_json, validation_json, ungrounded_json,
                 created_at, updated_at, approved_at, sent_at,
-                edited_at, queued_at, replied_at, bounced_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(campaign_id, business_id) DO UPDATE SET
+                edited_at, queued_at, replied_at, bounced_at,
+                step, follow_up_of, due_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                      ?, ?, ?)
+            ON CONFLICT(campaign_id, business_id, step) DO UPDATE SET
                 recipient_email = excluded.recipient_email,
                 recipient_email_norm = excluded.recipient_email_norm,
                 recipient_source = excluded.recipient_source,
@@ -171,7 +175,9 @@ class OutreachStore:
                     WHEN outreach_drafts.status IN
                         ('SENT','REPLIED','BOUNCED','SUPPRESSED')
                     THEN outreach_drafts.bounced_at
-                    ELSE excluded.bounced_at END
+                    ELSE excluded.bounced_at END,
+                due_at = excluded.due_at,
+                follow_up_of = excluded.follow_up_of
             """,
             (
                 draft.campaign_id,
@@ -196,11 +202,14 @@ class OutreachStore:
                 draft.queued_at,
                 draft.replied_at,
                 draft.bounced_at,
+                draft.step,
+                draft.follow_up_of,
+                draft.due_at,
             ),
         )
         self.connection.commit()
         assert draft.campaign_id is not None and draft.business_id is not None
-        found = self.draft_for(draft.campaign_id, draft.business_id)
+        found = self.draft_for(draft.campaign_id, draft.business_id, draft.step)
         assert found is not None
         return found
 
@@ -210,10 +219,13 @@ class OutreachStore:
         ).fetchone()
         return _row_to_draft(row) if row else None
 
-    def draft_for(self, campaign_id: int, business_id: int) -> Draft | None:
+    def draft_for(
+        self, campaign_id: int, business_id: int, step: int = 0
+    ) -> Draft | None:
         row = self.connection.execute(
-            "SELECT * FROM outreach_drafts WHERE campaign_id = ? AND business_id = ?",
-            (campaign_id, business_id),
+            "SELECT * FROM outreach_drafts "
+            "WHERE campaign_id = ? AND business_id = ? AND step = ?",
+            (campaign_id, business_id, step),
         ).fetchone()
         return _row_to_draft(row) if row else None
 
@@ -223,6 +235,8 @@ class OutreachStore:
         campaign_id: int | None = None,
         status: DraftStatus | None = None,
         statuses: Sequence[DraftStatus] | None = None,
+        step: int | None = None,
+        follow_up_of: int | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> list[Draft]:
@@ -239,8 +253,34 @@ class OutreachStore:
             placeholders = ", ".join("?" for _ in statuses)
             clauses.append(f"status IN ({placeholders})")
             params.extend(str(item) for item in statuses)
+        if step is not None:
+            clauses.append("step = ?")
+            params.append(step)
+        if follow_up_of is not None:
+            clauses.append("follow_up_of = ?")
+            params.append(follow_up_of)
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY id LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = self.connection.execute(sql, params).fetchall()
+        return [_row_to_draft(row) for row in rows]
+
+    def list_drafts_for_recipient(
+        self,
+        email: str,
+        *,
+        statuses: Sequence[DraftStatus] | None = None,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list[Draft]:
+        """Return drafts addressed to ``email`` (normalized comparison)."""
+        sql = "SELECT * FROM outreach_drafts WHERE recipient_email_norm = ?"
+        params: list[Any] = [normalize_email(email)]
+        if statuses:
+            placeholders = ", ".join("?" for _ in statuses)
+            sql += f" AND status IN ({placeholders})"
+            params.extend(str(item) for item in statuses)
         sql += " ORDER BY id LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         rows = self.connection.execute(sql, params).fetchall()
@@ -546,6 +586,11 @@ def _row_to_draft(row: sqlite3.Row) -> Draft:
         queued_at=row["queued_at"],
         replied_at=row["replied_at"],
         bounced_at=row["bounced_at"],
+        step=int(row["step"]),
+        due_at=row["due_at"],
+        follow_up_of=(
+            int(row["follow_up_of"]) if row["follow_up_of"] is not None else None
+        ),
     )
 
 

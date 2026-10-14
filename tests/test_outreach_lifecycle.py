@@ -46,6 +46,76 @@ CREATE TABLE outreach_drafts (
 """
 
 
+_PRE_FOLLOWUP_DRAFTS_DDL = """
+CREATE TABLE outreach_drafts (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id          INTEGER NOT NULL
+        REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
+    business_id          INTEGER NOT NULL
+        REFERENCES businesses(id) ON DELETE CASCADE,
+    recipient_email      TEXT NOT NULL DEFAULT '',
+    recipient_email_norm TEXT NOT NULL DEFAULT '',
+    recipient_source     TEXT NOT NULL DEFAULT '',
+    subject              TEXT NOT NULL DEFAULT '',
+    body                 TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL CHECK (
+        status IN ('DRAFT','QUEUED','APPROVED','REJECTED','SENT','FAILED',
+                   'SUPPRESSED','REPLIED','BOUNCED')),
+    model                TEXT NOT NULL DEFAULT '',
+    confidence           TEXT NOT NULL CHECK (
+        confidence IN ('VERIFIED','INFERRED','UNKNOWN')),
+    weakness_summary     TEXT NOT NULL DEFAULT '',
+    evidence_json        TEXT NOT NULL DEFAULT '[]',
+    validation_json      TEXT NOT NULL DEFAULT '[]',
+    ungrounded_json      TEXT NOT NULL DEFAULT '[]',
+    created_at           TEXT NOT NULL DEFAULT '',
+    updated_at           TEXT NOT NULL DEFAULT '',
+    approved_at          TEXT NOT NULL DEFAULT '',
+    sent_at              TEXT NOT NULL DEFAULT '',
+    edited_at            TEXT NOT NULL DEFAULT '',
+    queued_at            TEXT NOT NULL DEFAULT '',
+    replied_at           TEXT NOT NULL DEFAULT '',
+    bounced_at           TEXT NOT NULL DEFAULT '',
+    UNIQUE (campaign_id, business_id)
+);
+"""
+
+
+# Campaigns + send attempts as they exist on disk *before* a migration runs.
+# Provided so a legacy database can hold a recorded send attempt that the
+# drafts rebuild must not orphan.
+_LEGACY_SEND_SUPPORT_DDL = """
+CREATE TABLE outreach_campaigns (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL DEFAULT '',
+    goal          TEXT NOT NULL DEFAULT '',
+    offer         TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL CHECK (
+        status IN ('DRAFT','ACTIVE','PAUSED','COMPLETED','CANCELLED')),
+    sender_name   TEXT NOT NULL DEFAULT '',
+    sender_email  TEXT NOT NULL DEFAULT '',
+    reply_to      TEXT NOT NULL DEFAULT '',
+    daily_limit   INTEGER NOT NULL DEFAULT 0,
+    approved      INTEGER NOT NULL DEFAULT 0,
+    approved_at   TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE outreach_send_attempts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id    INTEGER NOT NULL
+        REFERENCES outreach_drafts(id) ON DELETE CASCADE,
+    campaign_id INTEGER NOT NULL
+        REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
+    provider    TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL CHECK (status IN ('SENT','FAILED','BLOCKED')),
+    message_id  TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
 def _seed(repository: Repository, *, key: str = "call_to_book", slug: str = "acme") -> int:
     business, _ = repository.upsert_business(
         Business(
@@ -432,3 +502,92 @@ def test_legacy_schema_is_migrated_additively():
     # Running initialize again is a no-op (idempotent).
     database.initialize()
     assert store.get_draft(1) is not None
+
+
+def test_schema_behind_only_by_followup_columns_is_migrated():
+    """A drafts table missing just the follow-up columns is upgraded in place.
+
+    This exercises the dynamic column intersection: the table already has the
+    extended statuses and ``edited_at``, so only ``step``/``follow_up_of``/
+    ``due_at`` are new. Existing rows must survive with the new columns taking
+    their defaults.
+    """
+    database = Database(":memory:")
+    database.connection.execute("PRAGMA foreign_keys = OFF")
+    database.connection.executescript(_PRE_FOLLOWUP_DRAFTS_DDL)
+    database.connection.execute(
+        """
+        INSERT INTO outreach_drafts (
+            id, campaign_id, business_id, recipient_email, subject, body, status,
+            confidence, created_at, updated_at, edited_at
+        ) VALUES (1, 5, 7, 'old@example.com', 'Old subject', 'Old body', 'SENT',
+                  'INFERRED', '2026-01-01T00:00:00+00:00',
+                  '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00')
+        """
+    )
+    database.connection.commit()
+
+    database.initialize()
+
+    store = OutreachStore(database)
+    migrated = store.get_draft(1)
+    assert migrated is not None
+    assert migrated.subject == "Old subject"
+    assert migrated.status is DraftStatus.SENT
+    assert migrated.edited_at == "2026-01-02T00:00:00+00:00"
+    # Follow-up columns exist with their defaults.
+    assert migrated.step == 0
+    assert migrated.follow_up_of is None
+    assert migrated.due_at == ""
+
+    # A second initialize stays a no-op.
+    database.initialize()
+    assert store.get_draft(1) is not None
+
+
+def test_migration_keeps_send_attempt_foreign_key_resolvable():
+    """A pre-follow-up database that already recorded a send attempt migrates
+    without orphaning the ``outreach_send_attempts`` foreign key.
+
+    SQLite's modern ``ALTER TABLE ... RENAME`` rewrites other tables'
+    ``REFERENCES`` clauses, so renaming the drafts table to a temporary name
+    pointed ``outreach_send_attempts.draft_id`` at ``outreach_drafts_legacy`` --
+    a table dropped at the end of the migration. On an upgraded database the
+    next send attempt then failed with ``no such table:
+    main.outreach_drafts_legacy``.
+    """
+    database = Database(":memory:")
+    database.connection.execute("PRAGMA foreign_keys = OFF")
+    database.connection.executescript(_PRE_FOLLOWUP_DRAFTS_DDL)
+    database.connection.executescript(_LEGACY_SEND_SUPPORT_DDL)
+    database.connection.execute(
+        "INSERT INTO outreach_campaigns (id, name, status) VALUES (5, 'c', 'ACTIVE')"
+    )
+    database.connection.execute(
+        """
+        INSERT INTO outreach_drafts (
+            id, campaign_id, business_id, recipient_email, subject, body, status,
+            confidence, created_at, updated_at
+        ) VALUES (1, 5, 7, 'old@example.com', 'Old subject', 'Old body', 'SENT',
+                  'INFERRED', '2026-01-01T00:00:00+00:00',
+                  '2026-01-01T00:00:00+00:00')
+        """
+    )
+    database.connection.execute(
+        """
+        INSERT INTO outreach_send_attempts (id, draft_id, campaign_id, status)
+        VALUES (1, 1, 5, 'SENT')
+        """
+    )
+    database.connection.commit()
+
+    database.initialize()
+
+    store = OutreachStore(database)
+    # The pre-existing attempt survives the rebuild...
+    assert [attempt.id for attempt in store.attempts_for_draft(1)] == [1]
+    # ...and the foreign key still resolves, so a new attempt can be recorded.
+    recorded = store.add_send_attempt(
+        SendAttempt(draft_id=1, campaign_id=5, provider="fake", status=SendStatus.SENT)
+    )
+    assert recorded.id is not None

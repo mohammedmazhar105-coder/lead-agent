@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from app.config.settings import Settings
+from app.dashboard.app import DashboardApp
+from app.dashboard.config import DashboardSettings
+from app.models import Business, Signal
 from tests.dashboard.conftest import Client, json_body, make_signal
 
 
 def _create_campaign(client: Client, **overrides: object) -> int:
-    payload = {"name": "Spring", "goal": "book more", "offer": "automation"}
+    payload: dict[str, object] = {
+        "name": "Spring",
+        "goal": "book more",
+        "offer": "automation",
+    }
     payload.update(overrides)
     response = client.post("/api/outreach/campaigns", payload)
     assert response.status == 201
@@ -296,4 +310,135 @@ def test_config_reports_new_safety_settings(client: Client) -> None:
     assert "hourly_limit" in payload
     assert "quiet_hours" in payload and "timezone" in payload["quiet_hours"]
     assert "min_send_interval_seconds" in payload
+
+
+@pytest.fixture
+def sending_env(tmp_path) -> Iterator[tuple[DashboardApp, Client]]:
+    """A dashboard whose outreach sending is enabled against the fake provider."""
+    engine = Settings(
+        db_path=str(tmp_path / "engine.db"),
+        cache_dir=str(tmp_path / "cache"),
+        export_dir=str(tmp_path / "exports"),
+        outreach_sending_enabled=True,
+        outreach_provider="fake",
+        outreach_sender_name="Alex",
+        outreach_sender_email="founder@oppleai.com",
+        outreach_physical_address="1 Test St, Austin, TX",
+        outreach_unsubscribe_base_url="https://oppleai.com/u",
+        outreach_daily_limit=50,
+        outreach_send_max_retries=0,
+    )
+    dashboard = DashboardSettings(
+        jobs_db_path=str(tmp_path / "jobs.db"),
+        session_ttl_seconds=3600,
+        wal=True,
+    )
+    instance = DashboardApp(engine, dashboard)
+    try:
+        yield instance, Client(instance).session()
+    finally:
+        instance.close()
+
+
+def _seed_sending(app: DashboardApp, signals: list[Signal] | None = None) -> int:
+    with app.open_engine() as repository:
+        business, _ = repository.upsert_business(
+            Business(
+                name="Acme Spa",
+                website="https://acme.example",
+                domain="acme.example",
+                city="Austin",
+                region="",
+                country="US",
+                category="med spa",
+                source="test",
+            )
+        )
+        assert business.id is not None
+        for signal in signals or []:
+            repository.add_signal(replace(signal, business_id=business.id))
+        return business.id
+
+
+def _sent_draft(app: DashboardApp, client: Client) -> tuple[int, dict[str, Any]]:
+    business_id = _seed_sending(app, [make_signal("call_to_book")])
+    campaign_id = _create_campaign(client)
+    draft = json_body(
+        client.post(
+            f"/api/outreach/campaigns/{campaign_id}/drafts",
+            {"business_ids": [business_id]},
+        )
+    )["drafts"][0]
+    client.post(
+        f"/api/outreach/drafts/{draft['id']}/recipient",
+        {"email": "owner@acme.example"},
+    )
+    client.post(f"/api/outreach/drafts/{draft['id']}/approve", {})
+    client.post(f"/api/outreach/campaigns/{campaign_id}/approve", {})
+    sent = client.post(f"/api/outreach/campaigns/{campaign_id}/send", {})
+    assert json_body(sent)["attempts"][0]["status"] == "SENT"
+    return campaign_id, draft
+
+
+def test_followup_requires_sent_parent(sending_env) -> None:
+    app, client = sending_env
+    business_id = _seed_sending(app, [make_signal("call_to_book")])
+    campaign_id = _create_campaign(client)
+    draft = json_body(
+        client.post(
+            f"/api/outreach/campaigns/{campaign_id}/drafts",
+            {"business_ids": [business_id]},
+        )
+    )["drafts"][0]
+    response = client.post(f"/api/outreach/drafts/{draft['id']}/followups", {})
+    assert response.status == 409
+    assert "sent" in json_body(response)["error"]["message"].lower()
+
+
+def test_schedule_and_cancel_followup_endpoints(sending_env) -> None:
+    app, client = sending_env
+    campaign_id, parent = _sent_draft(app, client)
+
+    scheduled = client.post(f"/api/outreach/drafts/{parent['id']}/followups", {})
+    assert scheduled.status == 201
+    payload = json_body(scheduled)
+    assert payload["scheduled"] is True
+    followup = payload["draft"]
+    assert followup["step"] == 1
+    assert followup["status"] == "DRAFT"
+    assert followup["follow_up_of"] == parent["id"]
+    assert followup["due_at"]
+    assert followup["subject"].startswith("Re: ")
+
+    # Idempotent: scheduling again returns the same draft, not a new one.
+    again = json_body(
+        client.post(f"/api/outreach/drafts/{parent['id']}/followups", {})
+    )["draft"]
+    assert again["id"] == followup["id"]
+
+    by_campaign = json_body(
+        client.post(f"/api/outreach/campaigns/{campaign_id}/followups", {})
+    )
+    assert [d["id"] for d in by_campaign["drafts"]] == [followup["id"]]
+
+    cancelled = json_body(
+        client.post(f"/api/outreach/drafts/{parent['id']}/followups/cancel", {})
+    )
+    assert [d["id"] for d in cancelled["cancelled"]] == [followup["id"]]
+    assert cancelled["cancelled"][0]["status"] == "REJECTED"
+
+
+def test_followup_endpoints_404_on_unknown_ids(sending_env) -> None:
+    _, client = sending_env
+    assert client.post("/api/outreach/drafts/999/followups", {}).status == 404
+    assert client.post("/api/outreach/campaigns/999/followups", {}).status == 404
+    assert client.post("/api/outreach/drafts/999/followups/cancel", {}).status == 404
+
+
+def test_config_endpoint_reports_followups(client: Client) -> None:
+    payload = json_body(client.get("/api/outreach/config"))
+    assert "followups" in payload
+    assert payload["followups"]["enabled"] is True
+    assert payload["followups"]["delay_days"] >= 1
+    assert payload["followups"]["max_steps"] >= 1
 
