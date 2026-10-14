@@ -33,9 +33,10 @@ research, scoring and export** for appointment-based businesses (US/UK). See
 - Consult `docs/CODEMAPS/` (ARCHITECTURE / MODULES / FILES) before structural
   work — a new provider, package, command, table, or cross-layer change — instead
   of inferring behavior from filenames.
-- After such a change lands, refresh the codemaps with `/update-codemaps` and the
-  Archify diagram per `docs/TOOLING.md`. The `.archify/` render stays local and
-  is gitignored.
+- After such a change lands, refresh both with `/update-codemaps`: it updates
+  `docs/CODEMAPS/` and regenerates the Archify diagram (`validate` → `finalize` →
+  `browser-check`; exact commands in `docs/TOOLING.md`). The `.archify/` render
+  stays local and is gitignored.
 
 ## Git
 

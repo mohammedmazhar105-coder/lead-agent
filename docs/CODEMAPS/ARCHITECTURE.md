@@ -10,7 +10,8 @@ unless explicitly enabled and each campaign approved (see `app/outreach/`).
 
 For a visual render of this same system see the finalized Archify artifact at
 `.archify/architecture-lead-agent-20261012-091403/lead-agent-architecture.html`
-(local, gitignored generated output — regenerate per `docs/TOOLING.md`).
+(local, gitignored generated output — refresh it together with these codemaps via
+`/update-codemaps`, per `docs/TOOLING.md`).
 
 ## System Shape
 

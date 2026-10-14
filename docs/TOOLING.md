@@ -57,6 +57,12 @@ variable holding `"node script.mjs"`, so `& $cli validate ...` fails with
 **Artifact for this repo**:
 `.archify/architecture-lead-agent-20261012-091403/lead-agent-architecture.html`.
 
+**Refresh with the codemaps**: `/update-codemaps` refreshes both `docs/CODEMAPS/*`
+and this Archify render; the `docs/CODEMAPS/ARCHITECTURE.md` prose points at the
+artifact above. A regeneration should use the sequence in "Typical flow" and a
+fresh output folder, then update the artifact path here and in
+`ARCHITECTURE.md` (guard test: `tests/test_codemap_refresh.py`).
+
 **Note**: `.archify/` is local, gitignored working output (it records
 machine-specific absolute paths in its receipts). Regenerate it any time with
 the commands above; nothing under `.archify/` is required for the Lead Agent

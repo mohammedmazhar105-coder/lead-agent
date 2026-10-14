@@ -24,7 +24,9 @@ not installed. See `docs/TOOLING.md`.
 
 - Project invariants skill + `permission.skill` deny list, with guard tests
   (`tests/test_project_policy.py`) and `docs/SKILL-POLICY.md`.
-- CI workflow `.github/workflows/ci.yml` (authored; not yet run on GitHub).
+- CI workflow `.github/workflows/ci.yml` runs green on GitHub
+  (Ubuntu/Python 3.13): lint+types, tests+coverage and browser E2E all pass,
+  confirming parity with the local Windows/Python 3.14 environment.
 - Coverage floor of 80% enforced via `pyproject.toml`
   (`[tool.coverage.report] fail_under = 80`).
 - Schema-version ledger: `Database` records/stamps SQLite `user_version`
@@ -90,19 +92,20 @@ not installed. See `docs/TOOLING.md`.
 
 ## Engineering backlog (ordered)
 
-1. **Run CI on GitHub.** `.github/workflows/ci.yml` is authored (ruff + mypy +
-   pytest/coverage, plus a separate browser E2E job) but has not yet executed on
-   a GitHub runner — it needs a first push to confirm the Ubuntu/Python 3.13
-   environment matches local (Windows/Python 3.14) expectations. YAML is not
-   machine-validated locally (no `pyyaml`/`jsonschema`).
+1. **Run CI on GitHub — done.** `.github/workflows/ci.yml` has executed on a
+   GitHub runner and passed (ruff + mypy + pytest/coverage, plus the separate
+   browser E2E job), confirming the Ubuntu/Python 3.13 environment matches local
+   (Windows/Python 3.14) expectations.
 2. **Packaging decision — decided (not needed).** No `[project]` table or console
    script is added: the tool is deliberately lightweight and run via
    `python main.py`. Revisit only if distributing/installing the CLI on another
    machine becomes a real requirement.
-3. **Codemap refresh automation.** Keep `docs/CODEMAPS/` and the Archify diagram
-   in step with structural changes via `/update-codemaps` and `docs/TOOLING.md`.
-   (The `Database.__del__` safety net above is not structural, so the codemaps
-   are unchanged.)
+3. **Codemap refresh automation — landed.** `/update-codemaps` now covers both
+   `docs/CODEMAPS/` and the Archify architecture render, with the exact verified
+   command sequence (`validate` → `finalize` → `browser-check`) in
+   `docs/TOOLING.md` and `AGENTS.md`, and a docs-consistency guard test
+   (`tests/test_codemap_refresh.py`). The `.archify/` output stays local and
+   gitignored.
 
 ## Candidate integrations (evaluated, not installed)
 
