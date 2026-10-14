@@ -500,5 +500,9 @@
       "x-api": "deny",
       "data-scraper-agent": "deny"
     }
+  },
+  "lsp": {
+    "typescript": true,
+    "python": true
   }
 }
