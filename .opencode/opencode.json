@@ -68,7 +68,8 @@
         "edit": true,
         "bash": true,
         "read": true,
-        "changed-files": true
+        "changed-files": true,
+        "context7_*": false
       }
     },
     "planner": {
