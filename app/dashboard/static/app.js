@@ -1028,6 +1028,22 @@ function campaignDetail(camp, config, reload) {
     } catch (err) { toast("Send failed", err.message, "err"); sendBtn.disabled = false; }
   });
 
+  const followupsEnabled = !!(config.followups && config.followups.enabled);
+  const followupBtn = el("button", { class: "btn", text: "Schedule follow-ups" });
+  followupBtn.disabled = !followupsEnabled;
+  followupBtn.title = followupsEnabled
+    ? "Create the next follow-up for every sent draft in this campaign"
+    : "Follow-ups are disabled in configuration";
+  followupBtn.addEventListener("click", async () => {
+    followupBtn.disabled = true;
+    try {
+      const res = await api("POST", "/api/outreach/campaigns/" + camp.id + "/followups", {});
+      const count = (res.drafts || []).length;
+      toast("Follow-ups scheduled", count + " draft(s) created", count ? "ok" : "warn");
+      reload();
+    } catch (err) { toast("Schedule failed", err.message, "err"); followupBtn.disabled = false; }
+  });
+
   const head = el("div", { class: "card" },
     el("div", { class: "row-between" },
       el("h3", { text: camp.name }),
@@ -1036,7 +1052,7 @@ function campaignDetail(camp, config, reload) {
       kv("Goal", camp.goal || "—"),
       kv("Offer", camp.offer || "—"),
       kv("Daily limit", num(camp.daily_limit))),
-    el("div", { class: "toolbar" }, approveCamp, queueBtn, sendBtn, pauseBtn, cancelBtn),
+    el("div", { class: "toolbar" }, approveCamp, queueBtn, sendBtn, followupBtn, pauseBtn, cancelBtn),
     !config.sending_enabled
       ? el("p", { class: "subtle", text: "Sending is disabled. Enable with LEAD_AGENT_OUTREACH_SENDING_ENABLED=true after the provider is verified." })
       : null
@@ -1189,18 +1205,59 @@ function draftCardRow(d, config, reload, selected) {
           onclick: async () => { try { await api("POST", "/api/outreach/drafts/" + d.id + "/bounce", {}); toast("Marked bounced — address suppressed", "", "ok"); reload(); } catch (err) { toast("Failed", err.message, "err"); } } }))
     : null;
 
+  const followupsEnabled = !!(config.followups && config.followups.enabled);
+  const isFollowup = (d.step || 0) > 0;
+  const stepNote = isFollowup
+    ? el("span", { class: "faint", text: " · step " + d.step + (d.due_at ? " · due " + String(d.due_at).slice(0, 10) : "") })
+    : null;
+
+  const followupActions = isFollowup
+    ? null
+    : el("div", { class: "toolbar" },
+        el("button", { class: "btn", text: "Schedule follow-up",
+          disabled: !followupsEnabled || d.status !== "SENT",
+          title: followupsEnabled
+            ? (d.status === "SENT" ? "Create a follow-up from this sent draft" : "Only sent drafts can be followed up")
+            : "Follow-ups are disabled in configuration",
+          onclick: async (ev) => {
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              const res = await api("POST", "/api/outreach/drafts/" + d.id + "/followups", {});
+              if (res.scheduled) toast("Follow-up scheduled", "A new draft was created", "ok");
+              else toast("No follow-up created", "Already at the step limit, or the recipient is missing or suppressed", "warn");
+              reload();
+            } catch (err) { toast("Schedule failed", err.message, "err"); btn.disabled = false; }
+          } }),
+        el("button", { class: "btn", text: "Cancel follow-ups",
+          disabled: !followupsEnabled,
+          title: "Cancel this draft's pending follow-ups",
+          onclick: async (ev) => {
+            if (!window.confirm("Cancel pending follow-ups for this draft?")) return;
+            const btn = ev.currentTarget;
+            btn.disabled = true;
+            try {
+              const res = await api("POST", "/api/outreach/drafts/" + d.id + "/followups/cancel", {});
+              toast("Follow-ups cancelled", (res.cancelled || []).length + " draft(s) cancelled", "ok");
+              reload();
+            } catch (err) { toast("Cancel failed", err.message, "err"); btn.disabled = false; }
+          } })
+      );
+
   return el("div", { class: "draft-card" },
     el("div", { class: "row-between" },
       el("div", { class: "row-start" }, checkbox,
         el("strong", { text: d.business_name }), " ", statusPill,
-        el("span", { class: "faint", text: " · " + (d.model || "template") + (d.confidence ? " · " + d.confidence : "") })),
+        el("span", { class: "faint", text: " · " + (d.model || "template") + (d.confidence ? " · " + d.confidence : "") }),
+        stepNote),
       el("span", { class: "faint", text: d.weakness_summary || "" })),
     el("div", { class: "subtle", text: d.subject }),
     problems,
     el("div", { class: "toolbar" }, field("Recipient", emailInput), saveBtn, approveBtn, rejectBtn, regenBtn),
     editor,
     preview,
-    outcome
+    outcome,
+    followupActions
   );
 }
 

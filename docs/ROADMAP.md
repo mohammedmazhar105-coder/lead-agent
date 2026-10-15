@@ -79,6 +79,13 @@ not installed. See `docs/TOOLING.md`.
   `POST /api/outreach/drafts/{id}/followups`,
   `POST /api/outreach/drafts/{id}/followups/cancel`, and
   `POST /api/outreach/campaigns/{id}/followups`.
+- **Follow-up SPA controls.** The dashboard Outreach view now schedules and
+  cancels follow-ups: a campaign-level "Schedule follow-ups" action, a
+  per-sent-draft "Schedule follow-up" / "Cancel follow-ups" pair, and a
+  step/due badge on follow-up drafts. All are gated on
+  `config.followups.enabled`. Regression tests:
+  `tests/dashboard/test_outreach_spa.py` and the browser E2E
+  `tests/e2e/test_dashboard_e2e.py::test_outreach_schedule_campaign_followups`.
 - **Schema v2.** `outreach_drafts` gained `step`, `follow_up_of`, and `due_at`,
   with the uniqueness key widened to `(campaign_id, business_id, step)`. The
   migration is additive and dynamic (column intersection), so databases behind

@@ -225,6 +225,7 @@ Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 | POST | `/api/outreach/campaigns/{id}/queue` | mark approved drafts QUEUED for sending |
 | POST | `/api/outreach/campaigns/{id}/drafts` | generate drafts for selected prospects |
 | POST | `/api/outreach/campaigns/{id}/send` | send approved/queued drafts (gated; see 4.8) |
+| POST | `/api/outreach/campaigns/{id}/followups` | schedule the next follow-up for every sent draft |
 | GET | `/api/outreach/drafts/{id}` | one draft + composed preview |
 | POST | `/api/outreach/drafts/{id}/recipient` | set the recipient email for a draft |
 | POST | `/api/outreach/drafts/{id}/edit` | edit subject/body (revalidates, clears approval) |
@@ -233,6 +234,8 @@ Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 | POST | `/api/outreach/drafts/{id}/reject` | reject one draft |
 | POST | `/api/outreach/drafts/{id}/reply` | mark a sent draft REPLIED (suppresses the address) |
 | POST | `/api/outreach/drafts/{id}/bounce` | mark a sent draft BOUNCED (suppresses the address) |
+| POST | `/api/outreach/drafts/{id}/followups` | schedule the next follow-up for one sent draft |
+| POST | `/api/outreach/drafts/{id}/followups/cancel` | reject one draft's pending follow-ups |
 | POST | `/api/outreach/drafts/bulk` | bulk approve/reject a list of draft ids |
 | GET | `/api/outreach/suppression` | list suppressed addresses |
 | POST | `/api/outreach/suppression` | add a suppressed address |
@@ -279,6 +282,17 @@ business logic of its own. The flow is deliberately staged:
    (`/reply`, `/bounce`); both are terminal and immediately suppress the
    recipient address. Terminal statuses (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`)
    are never resurrected by a later draft/upsert.
+7. **Follow up** — a `SENT` draft can spawn its next follow-up on demand
+   (`POST /api/outreach/drafts/{id}/followups`, or campaign-wide via
+   `POST /api/outreach/campaigns/{id}/followups`). A follow-up is a new
+   step-N+1 draft rendered deterministically from the parent's own evidence
+   (no AI, no new facts), held until `due_at` (delay from the `followups`
+   config) and skipped with an audit entry past `max_steps`, when the recipient
+   is missing, or when the address is suppressed. Pending follow-ups are
+   cancelled by `POST /api/outreach/drafts/{id}/followups/cancel`, and
+   automatically by a reply, bounce, or suppression. Scheduling is
+   operator-triggered (never automatic on send); the Outreach view exposes it
+   per campaign and per sent draft.
 
 Draft status also includes `QUEUED`, `REPLIED`, `BOUNCED` alongside the original
 `DRAFT`/`APPROVED`/`REJECTED`/`SENT`/`FAILED`/`SUPPRESSED`. The `outreach_drafts`

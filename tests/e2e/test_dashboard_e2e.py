@@ -103,6 +103,20 @@ def test_outreach_view_and_create_campaign(page: Page, app_url: str) -> None:
     expect(page.locator("table tbody tr", has_text="E2E Spring Campaign")).to_be_visible()
 
 
+def test_outreach_schedule_campaign_followups(page: Page, app_url: str) -> None:
+    page.goto(app_url + "/#/outreach")
+    page.get_by_placeholder("Campaign name").fill("E2E Follow-up Campaign")
+    page.get_by_role("button", name="Create campaign").click()
+    expect(page.locator(".toast .t-title")).to_have_text("Campaign created", timeout=15000)
+
+    # The new campaign opens automatically. Scheduling follow-ups drives the
+    # wired endpoint end to end; with no sent drafts it is a safe no-op.
+    page.get_by_role("button", name="Schedule follow-ups").click()
+    expect(
+        page.locator(".toast .t-title").filter(has_text="Follow-ups scheduled")
+    ).to_be_visible(timeout=15000)
+
+
 def test_select_rows_and_score_selected(page: Page, app_url: str) -> None:
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto(app_url + "/#/prospects")
