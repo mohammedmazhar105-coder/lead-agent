@@ -15,8 +15,9 @@ not installed. See `docs/TOOLING.md`.
   analyze → show/export`, driven by the CLI (`main.py`) and an optional local
   dashboard (`python -m app.dashboard`).
 - Gated, draft-first outreach in `app/outreach/` (sending hard-disabled by
-  default; requires an explicit enable plus per-campaign approval), including
-  suppression-aware follow-up drafting with reply/bounce cancellation.
+  default; requires an explicit enable plus per-campaign approval), including a
+  recorded-permission (consent) gate for marketing sends and suppression-aware
+  follow-up drafting with reply/bounce cancellation.
 - Invariants enforced by `.opencode/skills/lead-agent-invariants/SKILL.md`, the
   `permission.skill` deny list, and `tests/test_project_policy.py`.
 
@@ -97,6 +98,35 @@ not installed. See `docs/TOOLING.md`.
   and
   `tests/test_outreach_lifecycle.py::test_migration_keeps_send_attempt_foreign_key_resolvable`.
 
+## Recently landed (consent-safety pass)
+
+- **Recorded-permission (consent) gate for marketing sends.** A new
+  `outreach_permissions` table (**schema v3**, `SCHEMA_VERSION = 3`) stores one
+  reviewable permission per `(email, purpose)`. `app/outreach/permissions.py`
+  enforces evidence quality — a recognized `PermissionBasis` plus a non-trivial
+  evidence reference, its source, and the recording operator; a bare recipient
+  address is rejected. `service.record_permission` / `withdraw_permission` and
+  the store CRUD back it, exposed at
+  `GET/POST/DELETE /api/outreach/permissions` (POST/DELETE require CSRF).
+- **Conservative default purpose.** `MessagePurpose` defaults to `MARKETING`
+  everywhere; only an explicit `TRANSACTIONAL` draft bypasses the
+  marketing-permission gate. `outreach_require_permission` defaults on and fails
+  closed.
+- **Send-time gate + withdrawal behavior.** `send_campaign`'s per-draft
+  preflight blocks a `MARKETING` draft without an ACTIVE permission (recording a
+  `BLOCKED` attempt). Withdrawal keeps the row for audit (`WITHDRAWN`), cancels
+  drafts still in review (`DRAFT` → `REJECTED`), and blocks further marketing
+  sends; it does **not** itself add a suppression — suppression remains a
+  separate do-not-contact list checked for every purpose.
+- **Migration.** The additive `outreach_drafts` rebuild gained the `purpose`
+  marker column; `outreach_permissions` is created by
+  `CREATE TABLE IF NOT EXISTS`. Regression tests:
+  `tests/test_outreach_permissions.py`,
+  `tests/dashboard/test_outreach_permissions_api.py`, and the lifecycle suite.
+- **Docs.** `docs/CODEMAPS/` documents the module, table, endpoints and gate;
+  the Archify render was refreshed against the current commit (its own note is
+  below).
+
 ## Engineering backlog (ordered)
 
 1. **Run CI on GitHub — done.** `.github/workflows/ci.yml` has executed on a
@@ -171,10 +201,31 @@ These are hard constraints from the invariants skill, not preferences:
 
 ## Known limitations / externally blocked
 
+### Live-marketing-send blockers (code)
+
+- **No functional unsubscribe intake.** `app/outreach/compliance.py`'s
+  `build_unsubscribe_url` only composes a URL; there is no server-side route
+  that records an opt-out into `outreach_suppression`, so the default
+  `mailto:unsubscribe@localhost` footer is non-functional. Live marketing sends
+  stay blocked until an intake route writes suppressions.
+- **Permission evidence authenticity is unverified.** The system enforces a
+  recognized `PermissionBasis` and a reviewable evidence reference, but the
+  truthfulness of that evidence is operator-attested; it is not independently
+  verified (documented in `docs/CODEMAPS/MODULES.md`).
+
+### External operational prerequisites (not code)
+
 - **Email provider auth is interactive.** SMTP/OAuth setup for the sender
   address cannot be completed by the agent; real sending stays disabled until it
   is configured and verified.
+- **Sender-domain authentication is an operator prerequisite.** SPF, DKIM and
+  DMARC alignment for the sending domain are configured outside this codebase
+  and are required before real marketing sends.
 - **Sending capacity is unverified.** Per-day/hour targets are goals, not
   measured provider limits.
 - **Dashboard visual match is unverified.** No reference design (e.g. a Stitch
   export) was provided, so an exact theme match is unconfirmed.
+
+Real bulk sending is **not production-ready** and stays disabled until a
+functional unsubscribe intake exists, the provider is configured and verified,
+and sender-domain authentication is in place.

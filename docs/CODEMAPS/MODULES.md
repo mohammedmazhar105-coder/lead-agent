@@ -48,8 +48,8 @@ environment variables. Override path can be passed per loader.
 **Location**: `app/database/`
 
 **Key files**:
-- `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes` plus indexes, and the outreach tables `outreach_campaigns`, `outreach_drafts`, `outreach_suppression`, `outreach_send_attempts`, `outreach_audit`.
-- `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`, and a `schema_version` ledger recorded in SQLite `user_version`; refuses a database newer than `SCHEMA_VERSION`).
+- `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes` plus indexes, and the outreach tables `outreach_campaigns`, `outreach_drafts`, `outreach_suppression`, `outreach_permissions`, `outreach_send_attempts`, `outreach_audit`; `SCHEMA_VERSION = 3` (v3 adds `outreach_permissions` and `outreach_drafts.purpose`).
+- `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`, and a `schema_version` ledger recorded in SQLite `user_version`; refuses a database newer than `SCHEMA_VERSION`). `_migrate()` additively rebuilds a stale `outreach_drafts` in place when a marker column is missing (`follow_up_of`, `purpose`); `outreach_permissions` is created by `CREATE TABLE IF NOT EXISTS`.
 - `dedup.py` — `normalize_name/normalize_domain/normalize_phone/phone_last10/normalize_address`, `match_keys(business)`, `find_existing_id(connection, keys)`.
 - `repository.py` — `Repository`, `utc_now()`, and row mappers; `upsert_business` and all reads/writes use parameterized SQL.
 
@@ -169,28 +169,46 @@ recipients are always operator-supplied.
 **Location**: `app/outreach/`
 
 **Key files**:
-- `models.py` — enums `EligibilityStatus`, `CampaignStatus`, `DraftStatus` (`DRAFT`, `APPROVED`, `REJECTED`, `QUEUED`, `SENT`, `REPLIED`, `BOUNCED`, `FAILED`, `SUPPRESSED`), `SendStatus`; dataclasses `Weakness`, `ProspectAssessment`, `Campaign`, `Draft` (incl. `edited_at`/`queued_at`/`replied_at`/`bounced_at`), `SuppressionEntry`, `SendAttempt`, `AuditEvent`.
+- `models.py` — enums `EligibilityStatus`, `CampaignStatus`, `DraftStatus` (`DRAFT`, `APPROVED`, `REJECTED`, `QUEUED`, `SENT`, `REPLIED`, `BOUNCED`, `FAILED`, `SUPPRESSED`), `SendStatus`, `MessagePurpose` (`MARKETING` / `TRANSACTIONAL`; conservative `MARKETING` default), `PermissionBasis` (`CONSENT`, `INBOUND_REQUEST`, `EXISTING_CUSTOMER`, `CONTRACT`), `PermissionStatus` (`ACTIVE` / `WITHDRAWN`); dataclasses `Weakness`, `ProspectAssessment`, `Campaign`, `Draft` (incl. `edited_at`/`queued_at`/`replied_at`/`bounced_at` and `purpose`), `PermissionRecord`, `SuppressionEntry`, `SendAttempt`, `AuditEvent`.
 - `eligibility.py` — `find_weaknesses(...)`, `assess_prospect(...)`, `summarize(...)`; weaknesses only restate stored signals (never invented).
 - `drafting.py` — `EmailDrafter` (OpenAI-compatible; local Ollama by default; off unless AI enabled), `render_template_draft` (deterministic offline), `validate_draft`, `ValidationResult`, `DraftContent`; blocks banned phrases, placeholders and ungrounded numeric claims. AI confidence capped at `INFERRED`.
-- `compliance.py` — `normalize_email`, `is_valid_email`, `build_unsubscribe_url`, `render_footer`, `append_footer`, `check_compliance`, `footer_signature_text`; footer (postal address + unsubscribe) appended at send time.
+- `compliance.py` — `normalize_email`, `is_valid_email`, `build_unsubscribe_url`, `render_footer`, `append_footer`, `check_compliance`, `footer_signature_text`; footer (postal address + unsubscribe) appended at send time. `build_unsubscribe_url` only composes a URL — there is no server-side unsubscribe intake route yet (a live-send blocker).
+- `permissions.py` — `permission_evidence_problem(...)`, `MIN_EVIDENCE_CHARS`; permission-evidence quality check (a recognized basis plus a substantive evidence reference, its source, and the recording operator; a bare recipient address is rejected). Fails closed; the send-time enforcement lives in `service.py`.
 - `providers.py` — `OutgoingMessage`, `SendResult` (with `retryable`), `EmailProvider` (ABC), `FakeEmailProvider` (default, no network), `SmtpEmailProvider` (STARTTLS; classifies transient vs permanent failures; never logs body/credentials), `build_provider(settings)`.
-- `store.py` — `OutreachStore`; parameterized SQL over the `outreach_*` tables (`update_draft_content`, `queue_campaign`, `has_sent_attempt`, `count_sent_hour`, multi-status `list_drafts`).
-- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `import_recipient`, `compose_outgoing`, `send_campaign`.
+- `store.py` — `OutreachStore`; parameterized SQL over the `outreach_*` tables (`update_draft_content`, `queue_campaign`, `has_sent_attempt`, `count_sent_hour`, multi-status `list_drafts`, plus permission CRUD `record_permission`, `get_permission`, `get_active_permission`, `withdraw_permission`, `list_permissions`).
+- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `import_recipient`, `record_permission`, `withdraw_permission`, `permission_active`, `has_marketing_permission`, `compose_outgoing`, `send_campaign`.
 
 **Send gating** (`send_campaign`): campaign exists → approved → not
 `PAUSED`/`CANCELLED`/`COMPLETED` → outside quiet hours → `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true`
-→ per-draft preflight (recipient present, not suppressed, not terminal) →
-per-day limit → per-hour limit → footer + compliance → pacing →
-`provider.send` with exponential-backoff retry on transient failures. Every
-attempt recorded in `outreach_send_attempts`; sent drafts marked `SENT`,
+→ per-draft preflight (recipient present, not suppressed, not terminal, and —
+for a `MARKETING` draft — an ACTIVE permission record exists) → per-day limit →
+per-hour limit → footer + compliance → pacing → `provider.send` with
+exponential-backoff retry on transient failures. A blocked draft records a
+`BLOCKED` attempt (a suppressed draft is also marked `SUPPRESSED`); every attempt
+is recorded in `outreach_send_attempts`; sent drafts marked `SENT`,
 duplicates/terminal drafts recorded as `SKIPPED` (idempotent re-send).
 
 **Lifecycle**: drafts can be edited or regenerated (both revalidate and return
 to `DRAFT`, clearing approval); reviewed in bulk; approved drafts queued;
 `SENT` drafts marked `REPLIED`/`BOUNCED` (terminal, suppresses the address).
-`outreach_drafts` gained `edited_at`/`queued_at`/`replied_at`/`bounced_at` and
-`Database._migrate()` upgrades pre-existing databases in place (additive rebuild,
-idempotent).
+`outreach_drafts` gained `edited_at`/`queued_at`/`replied_at`/`bounced_at`,
+`step`/`follow_up_of`/`due_at` and `purpose`; `Database._migrate()` upgrades
+pre-existing databases in place (additive rebuild, idempotent).
+
+**Permission vs suppression**: a *permission* (`outreach_permissions`) is
+recorded, reviewable consent for one `(email, purpose)`; it gates `MARKETING`
+sends and is retained (`WITHDRAWN`) rather than deleted. Withdrawal marks the
+record `WITHDRAWN`, cancels drafts still in review (`DRAFT` → `REJECTED`), and
+blocks further marketing sends — it does not itself add a suppression.
+*Suppression* (`outreach_suppression`) is a separate do-not-contact list checked
+for every purpose ahead of permission; it is added by `suppress_recipient`
+(opt-out), reply or bounce, and cancels pending follow-ups. Re-recording a
+permission reactivates a withdrawn record (fresh consent).
+
+**Evidence limitation**: permission evidence is *operator-attested* — the schema
+requires a recognized basis and a reviewable evidence reference + source +
+recorder (`permissions.py`), but the substance of that evidence is not
+independently verified by the system.
 
 **Dependencies**: `app.models`, `app.config`, `app.database`, `app.opportunities.ai`; stdlib `smtplib`, `email`.
 
@@ -234,7 +252,7 @@ never reimplements pipeline logic.
 - `static.py` — `StaticFiles`, `content_type_for`, `STATIC_DIR`; SPA fallback + traversal protection.
 - `json_utils.py` — `to_jsonable` (dataclass/enum/`Path` → JSON-safe).
 - `jobs/` — `model.py` (`Job`, `JobStatus`), `store.py` (`JobStore`, own SQLite DB at `data/dashboard/jobs.db`), `runner.py` (`JobRunner`, `JobContext`, `JobFunc`), `handlers.py` (`make_handlers`: discover/research/score/analyze wrappers over engine services), `__init__.py`.
-- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export), `outreach.py` (outreach campaigns/drafts/suppression/config); `__init__.py` exposes `register_routes`.
+- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export), `outreach.py` (outreach campaigns/drafts/suppression/permissions/config); `__init__.py` exposes `register_routes`.
 - `static/` — `index.html` (SPA shell with 7-item sidebar; external `<script>`/`<link>` only), `styles.css` (light-theme design tokens: violet accent, gray dividers, semantic status colors), `app.js` (zero-build hash-router SPA).
 
 **API routes** (all JSON unless noted):
@@ -242,7 +260,7 @@ never reimplements pipeline logic.
 - Data (GET, protected, no CSRF) — `/api/health`, `/api/overview`, `/api/businesses`, `/api/businesses/{id}`, `/api/config`, `/api/ai/status`, `/api/providers`.
 - Jobs — `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`.
 - Actions (POST, protected + CSRF + same-origin) — `/api/discovery`, `/api/research`, `/api/score`, `/api/analyze`, `/api/businesses/{id}/score`, `/api/businesses/{id}/analyze`; plus `GET /api/export`.
-- Outreach — `GET /api/outreach/config`, `GET/POST /api/outreach/campaigns`, `GET /api/outreach/campaigns/{id}`, `POST /api/outreach/campaigns/{id}/approve`, `POST /api/outreach/campaigns/{id}/status`, `POST /api/outreach/campaigns/{id}/queue`, `POST /api/outreach/campaigns/{id}/drafts`, `POST /api/outreach/campaigns/{id}/send`, `GET /api/outreach/drafts/{id}`, `POST /api/outreach/drafts/{id}/recipient`, `POST /api/outreach/drafts/{id}/edit`, `POST /api/outreach/drafts/{id}/regenerate`, `POST /api/outreach/drafts/{id}/approve`, `POST /api/outreach/drafts/{id}/reject`, `POST /api/outreach/drafts/{id}/reply`, `POST /api/outreach/drafts/{id}/bounce`, `POST /api/outreach/drafts/bulk`, `GET/POST/DELETE /api/outreach/suppression`. Adapter over `app.outreach.service`; sending gated by env + campaign approval + quiet hours + hourly/daily limits.
+- Outreach — `GET /api/outreach/config`, `GET/POST /api/outreach/campaigns`, `GET /api/outreach/campaigns/{id}`, `POST /api/outreach/campaigns/{id}/approve`, `POST /api/outreach/campaigns/{id}/status`, `POST /api/outreach/campaigns/{id}/queue`, `POST /api/outreach/campaigns/{id}/drafts`, `POST /api/outreach/campaigns/{id}/send`, `GET /api/outreach/drafts/{id}`, `POST /api/outreach/drafts/{id}/recipient`, `POST /api/outreach/drafts/{id}/edit`, `POST /api/outreach/drafts/{id}/regenerate`, `POST /api/outreach/drafts/{id}/approve`, `POST /api/outreach/drafts/{id}/reject`, `POST /api/outreach/drafts/{id}/reply`, `POST /api/outreach/drafts/{id}/bounce`, `POST /api/outreach/drafts/bulk`, `GET/POST/DELETE /api/outreach/suppression`, `GET/POST/DELETE /api/outreach/permissions`. Adapter over `app.outreach.service`; sending gated by env + campaign approval + quiet hours + hourly/daily limits + (for marketing) a recorded permission.
 
 **Security**: stdlib session cookies + per-session CSRF. Loopback binds get a
 no-password auto-session (CSRF still enforced); non-loopback requires a

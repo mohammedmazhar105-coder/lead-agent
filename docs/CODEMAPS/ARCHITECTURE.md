@@ -9,7 +9,7 @@ runs on the operator's machine. The dashboard additionally exposes a
 unless explicitly enabled and each campaign approved (see `app/outreach/`).
 
 For a visual render of this same system see the finalized Archify artifact at
-`.archify/architecture-lead-agent-20261012-091403/lead-agent-architecture.html`
+`.archify/architecture-lead-agent-20261016-175352/lead-agent-architecture.html`
 (local, gitignored generated output — refresh it together with these codemaps via
 `/update-codemaps`, per `docs/TOOLING.md`).
 
@@ -50,7 +50,7 @@ pipeline.
 | Scoring | `app/scoring/` | Turn signals into facts, points and a classification with capped confidence |
 | Opportunities | `app/opportunities/` | Rules engine, optional local AI analysis, grounding validation, package selection |
 | Exporters | `app/exporters/` | Build lead rows and write CSV/JSON |
-| Outreach | `app/outreach/` | Draft-first email outreach: evidence-backed assessment, template/local-AI drafting, compliance footer, gated + audited sending (dashboard-facing) |
+| Outreach | `app/outreach/` | Draft-first email outreach: evidence-backed assessment, template/local-AI drafting, compliance footer, recorded-permission (consent) gate, gated + audited sending (dashboard-facing) |
 | Contracts | `app/models.py` | Shared dataclasses and enums (Confidence, SignalCategory, Business, …) |
 
 ## Data Flow
@@ -87,8 +87,13 @@ pipeline.
    `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` **and** the campaign is approved
    and not paused/cancelled/completed, outside quiet hours, respecting per-day
    and per-hour limits, pacing and suppression, with bounded retries; every
-   attempt is recorded. Sent drafts can be marked replied/bounced (suppressing
-   the address).
+   attempt is recorded. A `MARKETING` draft is additionally blocked unless an
+   ACTIVE permission (consent) record exists for the recipient
+   (`app/outreach/permissions.py` validates the evidence; the requirement fails
+   closed). Withdrawing a permission retains the row for audit (`WITHDRAWN`),
+   cancels drafts still in review, and blocks further marketing sends — it does
+   not itself add a suppression. Sent drafts can be marked replied/bounced
+   (suppressing the address).
 
 ## Design Invariants
 
@@ -102,8 +107,13 @@ pipeline.
 - **No contact harvesting; gated outreach**: recipients are always
   operator-supplied. Sending is off by default and requires both
   `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` and an approved campaign; the
-  default provider (`fake`) performs no network I/O. Do not weaken the
-  compliance/suppression checks in `app/outreach/`.
+  default provider (`fake`) performs no network I/O. **Marketing** drafts also
+  require a recorded, reviewable permission (consent): `outreach_require_permission`
+  defaults on and fails closed, and `MARKETING` is the conservative default
+  purpose. Permission evidence is operator-attested (a recognized basis plus an
+  evidence reference, its source and the recording operator) and is not
+  independently verified. Do not weaken the compliance/suppression/permission
+  checks in `app/outreach/`.
 - **Parameterized SQL only**: all repository access goes through
   `app/database/repository.py`.
 - **Deterministic extraction**: regex-based, first match per pattern, with a

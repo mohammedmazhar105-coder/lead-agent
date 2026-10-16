@@ -54,7 +54,7 @@ app/
 │   │   ├── data.py          # /api/health|overview|businesses|config|ai/status|providers
 │   │   ├── jobs.py          # /api/jobs, /api/jobs/{id}, /api/jobs/{id}/cancel
 │   │   ├── actions.py       # /api/discovery|research|score|analyze, /api/export
-│   │   └── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/config)
+│   │   └── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/permissions/config)
 │   └── static/
 │       ├── index.html       # SPA shell, 7-item sidebar (external script/link only)
 │       ├── styles.css       # design tokens (light theme, violet accent)
@@ -72,7 +72,7 @@ app/
 │       └── signal_rules.json    # Regex extraction rules
 ├── database/
 │   ├── __init__.py
-│   ├── schema.py            # SCHEMA_SQL (7 core tables + 5 outreach tables + indexes)
+│   ├── schema.py            # SCHEMA_SQL (7 core tables + 6 outreach tables + indexes; SCHEMA_VERSION=3)
 │   ├── db.py                # Database (connect, foreign_keys, initialize, schema_version ledger)
 │   ├── dedup.py             # Normalizers + match_keys + find_existing_id
 │   └── repository.py        # Repository (parameterized SQL), row mappers
@@ -112,6 +112,7 @@ app/
     ├── eligibility.py       # find_weaknesses(), assess_prospect(), summarize()
     ├── drafting.py          # EmailDrafter, render_template_draft(), validate_draft()
     ├── compliance.py        # footer, unsubscribe, normalize_email, check_compliance()
+    ├── permissions.py       # permission-evidence validation (consent, fails closed)
     ├── providers.py         # Fake/SmtpEmailProvider, build_provider()
     ├── store.py             # OutreachStore (parameterized outreach_* SQL)
     └── service.py           # assess/campaigns/drafting/review/lifecycle/send orchestration
@@ -133,6 +134,7 @@ tests/
 ├── test_opportunities.py
 ├── test_outreach.py             # eligibility/drafting/providers/compliance
 ├── test_outreach_lifecycle.py   # edit/regen/bulk/queue/status/reply/bounce + send gates
+├── test_outreach_permissions.py # permission record/withdraw/evidence + send gate
 ├── test_outreach_service.py     # store + send/approve/suppression/audit flows
 ├── test_overpass.py
 ├── test_research.py
@@ -143,7 +145,8 @@ tests/
 │   ├── test_api.py  test_config.py  test_http.py  test_jobs.py
 │   ├── test_json_utils.py  test_main.py  test_router.py  test_security.py
 │   ├── test_server.py  test_services.py  test_static.py
-│   └── test_outreach_api.py     # outreach API integration tests
+│   ├── test_outreach_api.py     # outreach API integration tests
+│   └── test_outreach_permissions_api.py  # permission endpoints + CSRF tests
 └── e2e/                         # Playwright browser tests
     ├── conftest.py
     └── test_dashboard_e2e.py
@@ -162,7 +165,8 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 | `app/database/repository.py` | All SQL is parameterized here |
 | `app/database/schema.py` | Single source of truth for the DB schema |
 | `app/dashboard/security.py` | Sessions, CSRF and bind guard — dashboard auth-critical |
-| `app/outreach/service.py` | Send gating (approval + env + quiet hours + hourly/daily limits + pacing/retry + compliance) — safety-critical |
+| `app/outreach/service.py` | Send gating (approval + env + quiet hours + hourly/daily limits + pacing/retry + compliance + marketing-permission) — safety-critical |
+| `app/outreach/permissions.py` | Permission-evidence quality (consent, fails closed) — safety-critical |
 | `app/outreach/compliance.py` | Unsubscribe/footer + suppression enforcement — do not weaken |
 | `app/database/db.py` | `Database._migrate()` — additive, idempotent schema upgrades (never drop user data); `schema_version` ledger via SQLite `user_version` |
 | `app/config/defaults/*.json` | Tunables — edit here, not in code |
