@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ssl
+
 from app.config.defaults import load_outreach
 from app.config.settings import Settings
 from app.models import Business, Confidence, LeadScore, Signal, SignalCategory
@@ -418,6 +420,7 @@ class _StubSMTP:
         self.host = host
         self.port = port
         self.started = False
+        self.tls_context: ssl.SSLContext | None = None
         self.login_args: tuple[str, str] | None = None
         self.message = None
 
@@ -427,8 +430,9 @@ class _StubSMTP:
     def __exit__(self, *args: object) -> bool:
         return False
 
-    def starttls(self) -> None:
+    def starttls(self, *, context: ssl.SSLContext | None = None) -> None:
         self.started = True
+        self.tls_context = context
 
     def login(self, username: str, password: str) -> None:
         self.login_args = (username, password)
@@ -462,6 +466,11 @@ def test_smtp_provider_sends_with_tls_and_login(monkeypatch):
     assert result.message_id.startswith("<")
     server = created[0]
     assert server.started is True
+    # STARTTLS must verify the server certificate and hostname; the stdlib
+    # default context would silently disable both checks.
+    assert server.tls_context is not None
+    assert server.tls_context.verify_mode == ssl.CERT_REQUIRED
+    assert server.tls_context.check_hostname is True
     assert server.login_args == ("user", "secret")
     assert server.message["To"] == "owner@acme.example"
     assert "secret" not in result.error

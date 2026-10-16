@@ -16,6 +16,7 @@ Neither provider is ever constructed with secrets read from anywhere other than
 from __future__ import annotations
 
 import smtplib
+import ssl
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from email.message import EmailMessage
@@ -111,7 +112,11 @@ class SmtpEmailProvider(EmailProvider):
         try:
             with smtplib.SMTP(self.host, self.port, timeout=30) as server:
                 if self.use_tls:
-                    server.starttls()
+                    # Verify the server certificate and hostname. The stdlib
+                    # default (ssl._create_stdlib_context, used when no context
+                    # is passed) disables both checks, so pass a verifying
+                    # context explicitly.
+                    server.starttls(context=ssl.create_default_context())
                 if self.username:
                     server.login(self.username, self.password)
                 server.send_message(email)

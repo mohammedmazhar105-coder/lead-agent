@@ -12,7 +12,13 @@ from app.database.db import Database
 from app.database.repository import Repository
 from app.models import Business, Confidence, Signal, SignalCategory
 from app.outreach import service
-from app.outreach.models import CampaignStatus, DraftStatus, SendAttempt, SendStatus
+from app.outreach.models import (
+    CampaignStatus,
+    DraftStatus,
+    MessagePurpose,
+    SendAttempt,
+    SendStatus,
+)
 from app.outreach.providers import EmailProvider, FakeEmailProvider, OutgoingMessage, SendResult
 from app.outreach.store import OutreachStore
 
@@ -536,6 +542,8 @@ def test_legacy_schema_is_migrated_additively():
     assert migrated.recipient_email == "old@example.com"
     # New columns exist with their defaults.
     assert migrated.edited_at == "" and migrated.replied_at == "" and migrated.bounced_at == ""
+    # The purpose column added in schema v3 defaults conservative: marketing.
+    assert migrated.purpose is MessagePurpose.MARKETING
     # New statuses are now accepted by the rebuilt CHECK constraint.
     updated = store.set_draft_status(1, DraftStatus.REPLIED, replied_at="2026-02-01T00:00:00+00:00")
     assert updated is not None and updated.status is DraftStatus.REPLIED
