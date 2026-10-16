@@ -8,14 +8,25 @@ responsible for their own jurisdiction's rules.
 
 from __future__ import annotations
 
-import base64
 import re
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.config.defaults import load_outreach
+from app.outreach.models import MessagePurpose
+from app.outreach.tokens import sign_unsubscribe_token
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# How long a signed unsubscribe link stays valid by default. Generous, because an
+# opt-out must keep working for old messages; operators may tune it.
+DEFAULT_UNSUBSCRIBE_TTL_DAYS = 180
+
+# Hosts that are not reachable by a recipient and so cannot host a public
+# unsubscribe endpoint.
+_NON_PUBLIC_HOSTS = frozenset({"", "localhost", "127.0.0.1", "0.0.0.0", "::1"})
 
 
 def normalize_email(email: str) -> str:
@@ -27,12 +38,63 @@ def is_valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match(email.strip()))
 
 
-def build_unsubscribe_url(base_url: str, email: str) -> str:
-    """A per-recipient unsubscribe URL (opaque token, no secret required)."""
-    token = base64.urlsafe_b64encode(normalize_email(email).encode("utf-8")).decode("ascii")
-    base = base_url.strip().rstrip("/")
-    if not base:
-        return f"mailto:unsubscribe@localhost?subject=unsubscribe&body={token}"
+def validate_unsubscribe_url(url: str) -> str | None:
+    """Return a problem string when ``url`` is not a usable public opt-out link.
+
+    A functional unsubscribe link must be an absolute ``http(s)`` URL on a
+    reachable public host. Placeholders such as ``mailto:unsubscribe@localhost``
+    (the old non-functional fallback) and loopback hosts are rejected so they can
+    never satisfy the compliance gate.
+    """
+    candidate = url.strip()
+    if not candidate:
+        return "An unsubscribe link is required"
+    parts = urlsplit(candidate)
+    if parts.scheme not in ("http", "https"):
+        return "The unsubscribe link must be an http(s) URL"
+    host = (parts.hostname or "").lower()
+    if not host:
+        return "The unsubscribe link must include a host"
+    if host in _NON_PUBLIC_HOSTS or host.endswith(".localhost"):
+        return "The unsubscribe link host must be a public address"
+    return None
+
+
+def build_unsubscribe_url(
+    base_url: str,
+    email: str,
+    *,
+    draft_id: int | None = None,
+    purpose: MessagePurpose = MessagePurpose.MARKETING,
+    secret: str = "",
+    ttl_days: int = DEFAULT_UNSUBSCRIBE_TTL_DAYS,
+    now: int | None = None,
+) -> str:
+    """A signed, expiring unsubscribe URL that leaks no recipient address.
+
+    The token payload carries a keyed digest of the address and the originating
+    ``draft_id`` (never the plaintext address), so the URL is free of PII. The
+    endpoint resolves the address from that draft and re-derives the digest.
+
+    Returns an empty string when no base URL, no signing secret or no draft is
+    configured, or when the base URL is not a usable public address. An empty
+    result makes :func:`check_compliance` block the send, so a missing or invalid
+    opt-out path can never produce a non-functional (``mailto:``) link.
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base or not secret or draft_id is None:
+        return ""
+    if validate_unsubscribe_url(base) is not None:
+        return ""
+    moment = int(time.time()) if now is None else int(now)
+    expires_at = moment + max(1, int(ttl_days)) * 86400
+    token = sign_unsubscribe_token(
+        draft_id=draft_id,
+        email=normalize_email(email),
+        purpose=purpose,
+        secret=secret,
+        expires_at=expires_at,
+    )
     return f"{base}/{token}"
 
 
@@ -99,8 +161,9 @@ def check_compliance(
         problems.append("Email body is empty")
     if not physical_address.strip():
         problems.append("A physical postal address is required in the footer")
-    if not unsubscribe_url.strip():
-        problems.append("An unsubscribe link is required")
+    url_problem = validate_unsubscribe_url(unsubscribe_url)
+    if url_problem is not None:
+        problems.append(url_problem)
     elif unsubscribe_url not in body:
         problems.append("The unsubscribe link is missing from the body")
     return problems
@@ -115,6 +178,7 @@ def footer_signature_text(
 
 
 __all__ = [
+    "DEFAULT_UNSUBSCRIBE_TTL_DAYS",
     "append_footer",
     "build_unsubscribe_url",
     "check_compliance",
@@ -122,4 +186,5 @@ __all__ = [
     "is_valid_email",
     "normalize_email",
     "render_footer",
+    "validate_unsubscribe_url",
 ]

@@ -110,7 +110,10 @@ def outreach_config(app: DashboardApp) -> Handler:
                 "min_send_interval_seconds": settings.outreach_min_send_interval_seconds,
                 "send_max_retries": settings.outreach_send_max_retries,
                 "physical_address_configured": bool(settings.outreach_physical_address),
-                "unsubscribe_configured": bool(settings.outreach_unsubscribe_base_url),
+                "unsubscribe_configured": bool(
+                    settings.outreach_unsubscribe_base_url
+                    and settings.outreach_unsubscribe_secret
+                ),
                 "ai_enabled": settings.ai_enabled,
                 "followups": {
                     "enabled": followups["enabled"],

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 from app.config.defaults import load_outreach
@@ -772,6 +773,52 @@ def suppress_recipient(
     return entry
 
 
+@dataclass(frozen=True)
+class UnsubscribeResult:
+    """The outcome of honouring an opt-out. Carries no recipient address."""
+
+    already_suppressed: bool
+    permission_withdrawn: bool
+
+
+def process_unsubscribe(
+    store: OutreachStore,
+    *,
+    email: str,
+    purpose: MessagePurpose | str = MessagePurpose.MARKETING,
+    reason: str = "unsubscribe",
+    note: str = "",
+) -> UnsubscribeResult:
+    """Honour an opt-out: suppress the address and withdraw its permission.
+
+    Idempotent, so a repeated (or replayed) request is harmless. Suppression is
+    the global do-not-contact list and is applied regardless of any recorded
+    permission; the matching permission is withdrawn when present and is never
+    re-created. Suppressing also rejects every not-yet-sent draft to the address
+    (including scheduled follow-ups), so an already-approved draft can never be
+    sent after the recipient opts out.
+    """
+    clean = normalize_email(email)
+    if not is_valid_email(clean):
+        raise ValueError("unsubscribe email is not valid")
+    purpose_value = _coerce_purpose(purpose)
+    already_suppressed = store.is_suppressed(clean)
+    entry = suppress_recipient(store, clean, reason=reason, note=note)
+    withdrawn = store.withdraw_permission(clean, purpose_value)
+    store.record_audit(
+        "unsubscribe_processed", entity_type="suppression", entity_id=entry.id,
+        detail={
+            "purpose": str(purpose_value),
+            "already_suppressed": already_suppressed,
+            "permission_withdrawn": withdrawn is not None,
+        },
+    )
+    return UnsubscribeResult(
+        already_suppressed=already_suppressed,
+        permission_withdrawn=withdrawn is not None,
+    )
+
+
 def import_recipient(
     store: OutreachStore, draft_id: int, email: str, *, source: str = "manual"
 ) -> Draft:
@@ -925,7 +972,12 @@ def compose_outgoing(settings: Settings, draft: Draft) -> tuple[OutgoingMessage,
     """Compose the final message (with footer) and its compliance problems."""
     config = load_outreach(settings.outreach_file or None)
     unsubscribe_url = build_unsubscribe_url(
-        settings.outreach_unsubscribe_base_url, draft.recipient_email
+        settings.outreach_unsubscribe_base_url,
+        draft.recipient_email,
+        draft_id=draft.id,
+        purpose=draft.purpose,
+        secret=settings.outreach_unsubscribe_secret,
+        ttl_days=settings.outreach_unsubscribe_token_ttl_days,
     )
     footer = render_footer(
         config=config,
@@ -1154,6 +1206,7 @@ __all__ = [
     "mark_bounced",
     "mark_replied",
     "permission_active",
+    "process_unsubscribe",
     "queue_campaign",
     "record_permission",
     "regenerate_draft",
@@ -1163,5 +1216,6 @@ __all__ = [
     "send_campaign",
     "set_campaign_status",
     "suppress_recipient",
+    "UnsubscribeResult",
     "withdraw_permission",
 ]

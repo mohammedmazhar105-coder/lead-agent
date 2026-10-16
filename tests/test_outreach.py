@@ -220,8 +220,11 @@ def test_normalize_and_validate_email():
 
 
 def test_unsubscribe_url_and_footer_and_compliance():
-    url = build_unsubscribe_url("https://oppleai.com/u", "owner@acme.example")
+    url = build_unsubscribe_url(
+        "https://oppleai.com/u", "owner@acme.example", draft_id=1, secret="test-secret"
+    )
     assert url.startswith("https://oppleai.com/u/")
+    assert "mailto:" not in url
     footer = render_footer(
         sender_name="Alex",
         sender_email="founder@oppleai.com",

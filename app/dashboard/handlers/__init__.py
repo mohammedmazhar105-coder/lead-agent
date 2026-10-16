@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.dashboard.handlers import actions, auth, data, jobs, outreach
+from app.dashboard.handlers import actions, auth, data, jobs, outreach, unsubscribe
 
 if TYPE_CHECKING:
     from app.dashboard.app import DashboardApp
@@ -20,6 +20,7 @@ def register_routes(router: Router, app: DashboardApp) -> None:
     jobs.register(router, app)
     actions.register(router, app)
     outreach.register(router, app)
+    unsubscribe.register(router, app)
 
 
 __all__ = ["register_routes"]

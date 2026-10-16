@@ -144,8 +144,16 @@ class Settings:
     outreach_reply_to: str = ""
     # CAN-SPAM style physical postal address; required to send when enforced.
     outreach_physical_address: str = ""
-    # Base URL that unsubscribe links point at (a per-recipient token is added).
+    # Base URL that unsubscribe links point at (a per-recipient signed token is
+    # appended). Must be a public http(s) address; empty blocks marketing sends.
     outreach_unsubscribe_base_url: str = ""
+    # Secret used to sign unsubscribe tokens (HMAC-SHA256). Empty disables the
+    # opt-out link, so marketing sends stay blocked until a real secret and
+    # public endpoint are configured. Never commit or log this value.
+    outreach_unsubscribe_secret: str = ""
+    # How long a signed unsubscribe link stays valid, in days. Generous by
+    # default so a recipient can always opt out of an older message.
+    outreach_unsubscribe_token_ttl_days: int = 180
     outreach_smtp_host: str = ""
     outreach_smtp_port: int = 587
     outreach_smtp_username: str = ""
@@ -236,6 +244,12 @@ class Settings:
             ),
             outreach_unsubscribe_base_url=_get_str(
                 env, "LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL", ""
+            ),
+            outreach_unsubscribe_secret=_get_str(
+                env, "LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET", ""
+            ),
+            outreach_unsubscribe_token_ttl_days=_get_int(
+                env, "LEAD_AGENT_OUTREACH_UNSUBSCRIBE_TOKEN_TTL_DAYS", 180
             ),
             outreach_smtp_host=_get_str(env, "LEAD_AGENT_OUTREACH_SMTP_HOST", ""),
             outreach_smtp_port=_get_int(env, "LEAD_AGENT_OUTREACH_SMTP_PORT", 587),

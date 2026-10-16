@@ -164,6 +164,7 @@ def _settings(**overrides: object) -> Settings:
         "outreach_sender_email": "founder@oppleai.com",
         "outreach_physical_address": "1 Test St, Austin, TX",
         "outreach_unsubscribe_base_url": "https://oppleai.com/u",
+        "outreach_unsubscribe_secret": "test-unsubscribe-secret",
         "outreach_daily_limit": 50,
         "outreach_send_max_retries": 0,
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -9,6 +10,9 @@ from app.dashboard.http import Request, Response
 from app.logging_utils import get_logger
 
 logger = get_logger(__name__)
+
+# Unsubscribe tokens are capabilities; never write the full token to logs.
+_REDACT_TOKEN_RE = re.compile(r"(/unsubscribe/)[^?\s\"]+")
 
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -28,7 +32,8 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        logger.debug("dashboard.http %s", format % args)
+        message = _REDACT_TOKEN_RE.sub(r"\1<redacted>", format % args)
+        logger.debug("dashboard.http %s", message)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         self._handle("GET")
