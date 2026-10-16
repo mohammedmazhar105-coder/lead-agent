@@ -172,17 +172,20 @@ recipients are always operator-supplied.
 - `models.py` — enums `EligibilityStatus`, `CampaignStatus`, `DraftStatus` (`DRAFT`, `APPROVED`, `REJECTED`, `QUEUED`, `SENT`, `REPLIED`, `BOUNCED`, `FAILED`, `SUPPRESSED`), `SendStatus`, `MessagePurpose` (`MARKETING` / `TRANSACTIONAL`; conservative `MARKETING` default), `PermissionBasis` (`CONSENT`, `INBOUND_REQUEST`, `EXISTING_CUSTOMER`, `CONTRACT`), `PermissionStatus` (`ACTIVE` / `WITHDRAWN`); dataclasses `Weakness`, `ProspectAssessment`, `Campaign`, `Draft` (incl. `edited_at`/`queued_at`/`replied_at`/`bounced_at` and `purpose`), `PermissionRecord`, `SuppressionEntry`, `SendAttempt`, `AuditEvent`.
 - `eligibility.py` — `find_weaknesses(...)`, `assess_prospect(...)`, `summarize(...)`; weaknesses only restate stored signals (never invented).
 - `drafting.py` — `EmailDrafter` (OpenAI-compatible; local Ollama by default; off unless AI enabled), `render_template_draft` (deterministic offline), `validate_draft`, `ValidationResult`, `DraftContent`; blocks banned phrases, placeholders and ungrounded numeric claims. AI confidence capped at `INFERRED`.
-- `compliance.py` — `normalize_email`, `is_valid_email`, `build_unsubscribe_url`, `render_footer`, `append_footer`, `check_compliance`, `footer_signature_text`; footer (postal address + unsubscribe) appended at send time. `build_unsubscribe_url` only composes a URL — there is no server-side unsubscribe intake route yet (a live-send blocker).
+- `compliance.py` — `normalize_email`, `is_valid_email`, `build_unsubscribe_url`, `validate_unsubscribe_url`, `render_footer`, `append_footer`, `check_compliance`, `footer_signature_text`; footer (postal address + signed unsubscribe link) appended at send time. `build_unsubscribe_url` signs a per-recipient, expiring token and refuses to emit anything (returns `""`) unless a *public* `http(s)` base URL and a signing secret are configured — so `check_compliance` blocks the send instead of emitting the old non-functional `mailto:unsubscribe@localhost` fallback. `validate_unsubscribe_url` rejects placeholders, `mailto:`, and loopback hosts.
+- `tokens.py` — `sign_unsubscribe_token(...)`, `parse_unsubscribe_token(token, secret, now=...)`, `unsubscribe_email_digest(secret, email)`, `UnsubscribeClaims`, `MAX_TOKEN_CHARS`; an HMAC-SHA256, size-bounded, constant-time-verified `v1.<payload>.<signature>` capability binding a keyed address digest (`h`), the draft id (`d`), purpose (`p`) and expiry (`x`). The URL carries **no recipient address**: `handlers/unsubscribe.py` resolves the address from the draft and re-derives the digest (constant-time compare). Fails closed (missing secret, malformed structure, bad signature, wrong types/unknown purpose, expiry).
 - `permissions.py` — `permission_evidence_problem(...)`, `MIN_EVIDENCE_CHARS`; permission-evidence quality check (a recognized basis plus a substantive evidence reference, its source, and the recording operator; a bare recipient address is rejected). Fails closed; the send-time enforcement lives in `service.py`.
 - `providers.py` — `OutgoingMessage`, `SendResult` (with `retryable`), `EmailProvider` (ABC), `FakeEmailProvider` (default, no network), `SmtpEmailProvider` (STARTTLS with a verifying `ssl.create_default_context()` — server certificate and hostname are checked; classifies transient vs permanent failures; never logs body/credentials), `build_provider(settings)`.
 - `store.py` — `OutreachStore`; parameterized SQL over the `outreach_*` tables (`update_draft_content`, `queue_campaign`, `has_sent_attempt`, `count_sent_hour`, multi-status `list_drafts`, plus permission CRUD `record_permission`, `get_permission`, `get_active_permission`, `withdraw_permission`, `list_permissions`).
-- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `import_recipient`, `record_permission`, `withdraw_permission`, `permission_active`, `has_marketing_permission`, `compose_outgoing`, `send_campaign`.
+- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `import_recipient`, `record_permission`, `withdraw_permission`, `permission_active`, `has_marketing_permission`, `suppress_recipient`, `process_unsubscribe` (with `UnsubscribeResult`), `compose_outgoing`, `send_campaign`.
 
 **Send gating** (`send_campaign`): campaign exists → approved → not
 `PAUSED`/`CANCELLED`/`COMPLETED` → outside quiet hours → `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true`
 → per-draft preflight (recipient present, not suppressed, not terminal, and —
 for a `MARKETING` draft — an ACTIVE permission record exists) → per-day limit →
-per-hour limit → footer + compliance → pacing → `provider.send` with
+per-hour limit → footer + compliance (sender identity, postal address, and a
+functional public unsubscribe link — a missing/invalid one blocks the send) →
+pacing → `provider.send` with
 exponential-backoff retry on transient failures. A blocked draft records a
 `BLOCKED` attempt (a suppressed draft is also marked `SUPPRESSED`); every attempt
 is recorded in `outreach_send_attempts`; sent drafts marked `SENT`,
@@ -204,6 +207,15 @@ blocks further marketing sends — it does not itself add a suppression.
 for every purpose ahead of permission; it is added by `suppress_recipient`
 (opt-out), reply or bounce, and cancels pending follow-ups. Re-recording a
 permission reactivates a withdrawn record (fresh consent).
+
+**Opt-out intake**: a recipient opts out through the signed link at
+`GET/POST /unsubscribe/{token}` (`handlers/unsubscribe.py`).
+`service.process_unsubscribe` suppresses the address, withdraws the matching
+marketing permission (idempotent and never re-creating it) and cancels pending
+drafts, including scheduled follow-ups. Because suppression is global and
+checked ahead of permission, `send_campaign` blocks the address for every
+purpose at send time; removing the suppression does **not** restore a withdrawn
+permission (and neither replies nor bounces ever do).
 
 **Evidence limitation**: permission evidence is *operator-attested* — the schema
 requires a recognized basis and a reviewable evidence reference + source +
@@ -252,7 +264,7 @@ never reimplements pipeline logic.
 - `static.py` — `StaticFiles`, `content_type_for`, `STATIC_DIR`; SPA fallback + traversal protection.
 - `json_utils.py` — `to_jsonable` (dataclass/enum/`Path` → JSON-safe).
 - `jobs/` — `model.py` (`Job`, `JobStatus`), `store.py` (`JobStore`, own SQLite DB at `data/dashboard/jobs.db`), `runner.py` (`JobRunner`, `JobContext`, `JobFunc`), `handlers.py` (`make_handlers`: discover/research/score/analyze wrappers over engine services), `__init__.py`.
-- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export), `outreach.py` (outreach campaigns/drafts/suppression/permissions/config); `__init__.py` exposes `register_routes`.
+- `handlers/` — `auth.py` (session/login/logout), `data.py` (health/overview/businesses/business/config/ai-status/providers), `jobs.py` (list/get/cancel), `actions.py` (discovery/research/score/analyze/export), `outreach.py` (outreach campaigns/drafts/suppression/permissions/config), `unsubscribe.py` (the public, token-authenticated `/unsubscribe/{token}` opt-out page — intentionally *not* session-guarded); `__init__.py` exposes `register_routes`.
 - `static/` — `index.html` (SPA shell with 7-item sidebar; external `<script>`/`<link>` only), `styles.css` (light-theme design tokens: violet accent, gray dividers, semantic status colors), `app.js` (zero-build hash-router SPA).
 
 **API routes** (all JSON unless noted):
@@ -260,14 +272,17 @@ never reimplements pipeline logic.
 - Data (GET, protected, no CSRF) — `/api/health`, `/api/overview`, `/api/businesses`, `/api/businesses/{id}`, `/api/config`, `/api/ai/status`, `/api/providers`.
 - Jobs — `GET /api/jobs`, `GET /api/jobs/{id}`, `POST /api/jobs/{id}/cancel`.
 - Actions (POST, protected + CSRF + same-origin) — `/api/discovery`, `/api/research`, `/api/score`, `/api/analyze`, `/api/businesses/{id}/score`, `/api/businesses/{id}/analyze`; plus `GET /api/export`.
-- Outreach — `GET /api/outreach/config`, `GET/POST /api/outreach/campaigns`, `GET /api/outreach/campaigns/{id}`, `POST /api/outreach/campaigns/{id}/approve`, `POST /api/outreach/campaigns/{id}/status`, `POST /api/outreach/campaigns/{id}/queue`, `POST /api/outreach/campaigns/{id}/drafts`, `POST /api/outreach/campaigns/{id}/send`, `GET /api/outreach/drafts/{id}`, `POST /api/outreach/drafts/{id}/recipient`, `POST /api/outreach/drafts/{id}/edit`, `POST /api/outreach/drafts/{id}/regenerate`, `POST /api/outreach/drafts/{id}/approve`, `POST /api/outreach/drafts/{id}/reject`, `POST /api/outreach/drafts/{id}/reply`, `POST /api/outreach/drafts/{id}/bounce`, `POST /api/outreach/drafts/bulk`, `GET/POST/DELETE /api/outreach/suppression`, `GET/POST/DELETE /api/outreach/permissions`. Adapter over `app.outreach.service`; sending gated by env + campaign approval + quiet hours + hourly/daily limits + (for marketing) a recorded permission.
+- Outreach — `GET /api/outreach/config`, `GET/POST /api/outreach/campaigns`, `GET /api/outreach/campaigns/{id}`, `POST /api/outreach/campaigns/{id}/approve`, `POST /api/outreach/campaigns/{id}/status`, `POST /api/outreach/campaigns/{id}/queue`, `POST /api/outreach/campaigns/{id}/drafts`, `POST /api/outreach/campaigns/{id}/send`, `GET /api/outreach/drafts/{id}`, `POST /api/outreach/drafts/{id}/recipient`, `POST /api/outreach/drafts/{id}/edit`, `POST /api/outreach/drafts/{id}/regenerate`, `POST /api/outreach/drafts/{id}/approve`, `POST /api/outreach/drafts/{id}/reject`, `POST /api/outreach/drafts/{id}/reply`, `POST /api/outreach/drafts/{id}/bounce`, `POST /api/outreach/drafts/bulk`, `GET/POST/DELETE /api/outreach/suppression`, `GET/POST/DELETE /api/outreach/permissions`. Adapter over `app.outreach.service`; sending gated by env + campaign approval + quiet hours + hourly/daily limits + a functional unsubscribe link + (for marketing) a recorded permission.
+- Unsubscribe (public, **no session, no CSRF**) — `GET /unsubscribe/{token}` renders a confirmation page only; `POST /unsubscribe/{token}` applies the opt-out (`service.process_unsubscribe`). The signed, expiring token is the capability; the route returns `503` until a signing secret is configured and never redirects.
 
 **Security**: stdlib session cookies + per-session CSRF. Loopback binds get a
 no-password auto-session (CSRF still enforced); non-loopback requires a
 password; `0.0.0.0`/`::` is refused unless explicitly allowed **and** a password
 is set. Strict CSP (`default-src 'self'`) means the frontend has no inline
 scripts/styles/handlers. GET is protected and needs no CSRF; POST needs CSRF +
-same-origin. Never expose on the public internet.
+same-origin. The single exception is the public `GET/POST /unsubscribe/{token}`
+route, which is capability-token authenticated (not cookie/session) by design.
+Otherwise, do not expose the dashboard on the public internet.
 
 **Notes**: Single-business score and rule-analyze run synchronously; AI analyze
 and all bulk operations submit background jobs (HTTP 202). Jobs persist in a

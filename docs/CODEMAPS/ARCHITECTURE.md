@@ -50,7 +50,7 @@ pipeline.
 | Scoring | `app/scoring/` | Turn signals into facts, points and a classification with capped confidence |
 | Opportunities | `app/opportunities/` | Rules engine, optional local AI analysis, grounding validation, package selection |
 | Exporters | `app/exporters/` | Build lead rows and write CSV/JSON |
-| Outreach | `app/outreach/` | Draft-first email outreach: evidence-backed assessment, template/local-AI drafting, compliance footer, recorded-permission (consent) gate, gated + audited sending (dashboard-facing) |
+| Outreach | `app/outreach/` | Draft-first email outreach: evidence-backed assessment, template/local-AI drafting, compliance footer with a signed unsubscribe link, token-verified public opt-out intake, recorded-permission (consent) gate, gated + audited sending (dashboard-facing) |
 | Contracts | `app/models.py` | Shared dataclasses and enums (Confidence, SignalCategory, Business, …) |
 
 ## Data Flow
@@ -93,7 +93,17 @@ pipeline.
    closed). Withdrawing a permission retains the row for audit (`WITHDRAWN`),
    cancels drafts still in review, and blocks further marketing sends — it does
    not itself add a suppression. Sent drafts can be marked replied/bounced
-   (suppressing the address).
+   (suppressing the address). Each send appends a per-recipient **signed,
+   expiring** unsubscribe link that carries a keyed digest of the address (never
+   the plaintext address) — no PII travels in the URL; a marketing send is blocked
+   unless that link is a functional public `http(s)` URL (a base URL **and** signing
+   secret must both be configured — the old `mailto:` fallback can never pass). The
+   public `GET /unsubscribe/{token}` (confirmation) / `POST /unsubscribe/{token}`
+   (apply) route is the one session-unguarded endpoint — the signed capability
+   token is its authority; the handler resolves the address from the bound draft
+   and re-derives the digest — and calls `service.process_unsubscribe`, which
+   suppresses the address, withdraws the marketing permission and cancels pending
+   drafts (idempotent).
 
 ## Design Invariants
 
@@ -112,7 +122,11 @@ pipeline.
   defaults on and fails closed, and `MARKETING` is the conservative default
   purpose. Permission evidence is operator-attested (a recognized basis plus an
   evidence reference, its source and the recording operator) and is not
-  independently verified. Do not weaken the compliance/suppression/permission
+  independently verified. Every marketing send must carry a functional public
+  unsubscribe link (signed, expiring, per-recipient, carrying only a keyed
+  address digest — no PII): a missing/invalid base URL
+  or signing secret blocks the send, and the link is never a non-functional
+  `mailto:`. Do not weaken the compliance/suppression/permission/unsubscribe
   checks in `app/outreach/`.
 - **Parameterized SQL only**: all repository access goes through
   `app/database/repository.py`.
@@ -127,6 +141,7 @@ pipeline.
 | Target websites | `research/fetcher.py` | Identifying UA, crawl delay, same-host crawl, disk cache, injectable resolver |
 | Optional AI | `opportunities/ai.py` | OpenAI-compatible, disabled unless configured, local/free |
 | Email delivery (outreach) | `app/outreach/providers.py` | Default `fake` (no network); `smtp` only when configured **and** sending enabled + campaign approved. STARTTLS uses a verifying `ssl.create_default_context()` (certificate + hostname checked). Never logs body/credentials. |
+| Public unsubscribe | `app/dashboard/handlers/unsubscribe.py` | Signed `GET/POST /unsubscribe/{token}`; the token carries a keyed address digest (no PII) and resolves the recipient from the bound draft. Requires a public `http(s)` base URL + signing secret, and public hosting/reverse-proxy in front of it (an operator prerequisite). Returns `503` until a secret is configured; never redirects. |
 | Browser (dashboard SPA) | `app/dashboard/static/` served by `app/dashboard/server.py` | Same-origin only; strict CSP `default-src 'self'` — no inline scripts/styles/handlers |
 | LAN clients | `app/dashboard/server.py` (`ThreadingHTTPServer`) | Loopback by default; non-loopback requires a password; `0.0.0.0`/`::` refused unless explicitly allowed |
 | Filesystem | `data/` (SQLite), reports/exports, `data/dashboard/jobs.db` | `data/` is user test output — never modify; the dashboard's job DB is additive under `data/dashboard/` |

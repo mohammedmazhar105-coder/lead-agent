@@ -75,6 +75,7 @@ app/dashboard/
     auth.py  overview.py  businesses.py  discovery.py  research.py
     analyze.py  jobs.py  exports.py  health.py  settings.py  ai.py
     outreach.py       draft-first outreach API (section 4.8)
+    unsubscribe.py    public, token-authenticated opt-out intake (section 4.8)
   static/
     index.html  styles.css  app.js  (zero build step)
 ```
@@ -88,10 +89,12 @@ app/outreach/
   models.py          enums + dataclasses (Campaign, Draft, assessment...)
   eligibility.py     evidence-backed weakness analysis (never invents facts)
   drafting.py        template draft + optional local-Ollama drafter + validation
-  compliance.py      email normalization, footer, unsubscribe, compliance checks
+  compliance.py      email normalization, footer, signed unsubscribe URL, checks
+  tokens.py          HMAC-SHA256 unsubscribe tokens (expiring, fails closed)
+  permissions.py     permission-evidence validation (consent, fails closed)
   providers.py       FakeEmailProvider (default) / SmtpEmailProvider
   store.py           parameterized SQL for outreach_* tables
-  service.py         orchestration: assess/campaigns/drafting/approve/send
+  service.py         orchestration: assess/campaigns/drafting/approve/send/opt-out
 ```
 
 The five `outreach_*` tables (`outreach_campaigns`, `outreach_drafts`,
@@ -240,8 +243,20 @@ Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 | GET | `/api/outreach/suppression` | list suppressed addresses |
 | POST | `/api/outreach/suppression` | add a suppressed address |
 | DELETE | `/api/outreach/suppression` | remove a suppressed address |
+| GET | `/unsubscribe/{token}` | **public** — render the opt-out confirmation page (no state change) |
+| POST | `/unsubscribe/{token}` | **public** — apply the opt-out (suppress + withdraw permission) |
 
-All non-GET `/api/outreach/*` routes require the CSRF token (section 4.5).
+All non-GET `/api/outreach/*` routes require the CSRF token (section 4.5). The
+two `/unsubscribe/{token}` routes are the deliberate exception: they are
+**not** session-guarded and carry no CSRF token, because the signed, expiring
+token in the path *is* the capability (there is no ambient cookie authority to
+protect). The token payload carries **no recipient address** — only a keyed
+digest of it, the originating draft id, the purpose and an expiry — so the URL
+is free of PII; the handler resolves the address from that draft and re-derives
+the digest (constant-time compare) to bind the token to that exact recipient.
+They return `503` until a signing secret is configured, `400` for a
+malformed/expired/forged/mis-bound token (never revealing whether an address
+exists), and they never redirect.
 
 ### 4.8 Outreach (draft-first, gated sending)
 
@@ -261,8 +276,9 @@ business logic of its own. The flow is deliberately staged:
    (`/edit`) or **regenerated** from the same evidence (`/regenerate`); either
    action revalidates the content and returns the draft to `DRAFT`, clearing a
    prior approval so nothing is sent unreviewed. The footer (postal address +
-   unsubscribe link) is appended at send time, not draft time, so a preview and
-   the final message differ only by that footer.
+   a per-recipient **signed, expiring unsubscribe link**) is appended at send
+   time, not draft time, so a preview and the final message differ only by that
+   footer.
 4. **Queue** — `queue_campaign` moves approved drafts to `QUEUED`; the sendable
    set is `APPROVED` ∪ `QUEUED`. Campaigns can be transitioned between
    `ACTIVE`/`PAUSED`/`CANCELLED`/`COMPLETED` (`/status`); `PAUSED`, `CANCELLED`
@@ -277,7 +293,11 @@ business logic of its own. The flow is deliberately staged:
    (`outreach_send_max_retries` / `outreach_retry_backoff_seconds`); permanent
    failures (bad auth, refused recipient) are not retried. Every attempt is
    recorded in `outreach_send_attempts`; `SKIPPED` records duplicates and
-   already-terminal drafts, so re-sending is idempotent.
+   already-terminal drafts, so re-sending is idempotent. Compliance fails
+   closed: unless `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` is a **public**
+   `http(s)` URL *and* `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` is set, the
+   unsubscribe link cannot be built and the marketing send is blocked (the old
+   non-functional `mailto:` fallback is gone).
 6. **Outcome** — a `SENT` draft can be marked `REPLIED` or `BOUNCED`
    (`/reply`, `/bounce`); both are terminal and immediately suppress the
    recipient address. Terminal statuses (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`)
@@ -293,6 +313,17 @@ business logic of its own. The flow is deliberately staged:
    automatically by a reply, bounce, or suppression. Scheduling is
    operator-triggered (never automatic on send); the Outreach view exposes it
    per campaign and per sent draft.
+8. **Opt out** — the recipient (not the operator) follows the signed link in
+   the footer to the public `GET/POST /unsubscribe/{token}` route
+   (`handlers/unsubscribe.py`). The token leaks no address: it binds the draft
+   and a keyed digest of the recipient, which the handler re-derives and
+   compares. `GET` only renders a confirmation page, so an
+   automated link scanner or mail-client prefetch cannot unsubscribe anyone;
+   `POST` calls `service.process_unsubscribe`, which suppresses the address,
+   withdraws the matching marketing permission (never re-creating it) and
+   cancels pending drafts, including scheduled follow-ups. It is idempotent;
+   suppression and permission stay independent, so removing the suppression
+   does not restore the permission, and neither replies nor bounces ever do.
 
 Draft status also includes `QUEUED`, `REPLIED`, `BOUNCED` alongside the original
 `DRAFT`/`APPROVED`/`REJECTED`/`SENT`/`FAILED`/`SUPPRESSED`. The `outreach_drafts`
@@ -376,6 +407,19 @@ the non-secret subset (sending flag, provider, sender name/email, daily/hourly
 limits, quiet-hours window + timezone, pacing, retry count) and never returns the
 SMTP password.
 
+The opt-out path adds two engine-side vars:
+
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` | *(none)* | public `http(s)` base URL the signed link is built on; must not be loopback/`mailto:` |
+| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` | *(none)* | HMAC-SHA256 secret for the unsubscribe token; never logged or returned by any endpoint |
+| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_TOKEN_TTL_DAYS` | `180` | how long a signed opt-out link stays valid |
+
+The signing secret is never surfaced by an API endpoint. The endpoint is only
+usable once it is reachable from the public internet — hosting/reverse-proxy in
+front of the local dashboard is an operator prerequisite (section 4.8 step 8);
+until then the route returns `503` and marketing sends stay blocked.
+
 ## 7. Testing strategy
 
 - **Unit**: `router`, `http`, `security` (password/session/CSRF/limiter/bind
@@ -386,7 +430,12 @@ SMTP password.
   overview, business list/detail, a fixture discovery job end-to-end, and the
   outreach API (create/list campaign, CSRF rejection, drafting, recipient set,
   preview, approve, reject, edit, regenerate, bulk review, campaign status,
-  queue, mark replied/bounced, send-blocked-when-disabled, config).
+  queue, mark replied/bounced, send-blocked-when-disabled, config), and the
+  public `/unsubscribe/{token}` endpoint (confirmation-only GET, applying POST,
+  invalid/expired/forged tokens, idempotency, per-recipient scoping, 405/503).
+- **Unit (engine)**: `tests/test_outreach_unsubscribe.py` covers the signed
+  token primitive and `service.process_unsubscribe` (suppress, withdraw,
+  cancel, idempotency, reply/bounce cannot restore, config-fails-closed sends).
 - **E2E (dev-only)**: Playwright against a live server + fixture DB (login,
   navigate, view a prospect, run fixture discovery). Gated so the suite still
   runs without browsers installed.

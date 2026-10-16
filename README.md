@@ -174,6 +174,14 @@ machine until you deliberately let it.
   address + per-recipient unsubscribe link) are appended at send time and
   re-checked on every send. Sent drafts can be marked replied/bounced, which
   suppresses the address.
+- **A real opt-out path.** The unsubscribe link is a signed, expiring token that
+  binds the recipient and purpose, so it cannot be forged or replayed for
+  someone else. Recipients use it (no account needed) at the public
+  `GET/POST /unsubscribe/{token}` route: `GET` only confirms, `POST` opts out.
+  Opting out suppresses the address, withdraws the marketing permission and
+  cancels pending drafts, idempotently. The link is built only when a public
+  base URL **and** a signing secret are configured; otherwise the send is
+  blocked (the link is never a non-functional `mailto:` placeholder).
 - **Bounded, paced volume.** Real sends are capped per campaign per day
   (`LEAD_AGENT_OUTREACH_DAILY_LIMIT`, default 50) and per hour
   (`LEAD_AGENT_OUTREACH_HOURLY_LIMIT`, default off), suppressed during quiet
@@ -181,7 +189,11 @@ machine until you deliberately let it.
   paced by `LEAD_AGENT_OUTREACH_MIN_SEND_INTERVAL_SECONDS`, and retried on
   transient failures only. Every attempt is recorded in an audit trail.
 
-Configure with the `LEAD_AGENT_OUTREACH_*` variables in `.env.example`.
+Configure with the `LEAD_AGENT_OUTREACH_*` variables in `.env.example`. The
+opt-out link requires `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` (a public
+`http(s)` URL, not loopback) and `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET`; making
+that URL reachable from the internet is an operator hosting step, not something
+this local tool does for you.
 
 ## Politeness / research ethics
 
@@ -240,7 +252,7 @@ app/
   scoring/        # evidence-based scoring engine
   opportunities/  # packages, grounding, rule + AI analyzers
   exporters/      # lead rows → CSV / JSON
-  outreach/       # draft-first email outreach (eligibility, drafting, providers)
+  outreach/       # draft-first email outreach (eligibility, drafting, tokens, providers)
   dashboard/      # local web dashboard (stdlib server + JSON API + SPA)
 examples/         # demo fixture for offline runs
 tests/            # unit + integration tests (TDD suites per stage)

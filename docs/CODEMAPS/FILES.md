@@ -54,7 +54,8 @@ app/
 │   │   ├── data.py          # /api/health|overview|businesses|config|ai/status|providers
 │   │   ├── jobs.py          # /api/jobs, /api/jobs/{id}, /api/jobs/{id}/cancel
 │   │   ├── actions.py       # /api/discovery|research|score|analyze, /api/export
-│   │   └── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/permissions/config)
+│   │   ├── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/permissions/config)
+│   │   └── unsubscribe.py   # public GET/POST /unsubscribe/{token} (signed-token opt-out)
 │   └── static/
 │       ├── index.html       # SPA shell, 7-item sidebar (external script/link only)
 │       ├── styles.css       # design tokens (light theme, violet accent)
@@ -111,11 +112,12 @@ app/
     ├── models.py            # enums + dataclasses (Campaign, Draft, assessment...)
     ├── eligibility.py       # find_weaknesses(), assess_prospect(), summarize()
     ├── drafting.py          # EmailDrafter, render_template_draft(), validate_draft()
-    ├── compliance.py        # footer, unsubscribe, normalize_email, check_compliance()
+    ├── compliance.py        # footer, signed unsubscribe URL, normalize_email, check_compliance()
+    ├── tokens.py            # sign/parse unsubscribe tokens + keyed email digest (HMAC-SHA256, no PII in URL)
     ├── permissions.py       # permission-evidence validation (consent, fails closed)
     ├── providers.py         # Fake/SmtpEmailProvider, build_provider()
     ├── store.py             # OutreachStore (parameterized outreach_* SQL)
-    └── service.py           # assess/campaigns/drafting/review/lifecycle/send orchestration
+    └── service.py           # assess/campaigns/drafting/review/lifecycle/send + process_unsubscribe()
 ```
 
 ## tests/
@@ -136,6 +138,7 @@ tests/
 ├── test_outreach_lifecycle.py   # edit/regen/bulk/queue/status/reply/bounce + send gates
 ├── test_outreach_permissions.py # permission record/withdraw/evidence + send gate
 ├── test_outreach_service.py     # store + send/approve/suppression/audit flows
+├── test_outreach_unsubscribe.py # signed-token + opt-out (suppress/withdraw/cancel) tests
 ├── test_overpass.py
 ├── test_research.py
 ├── test_scoring.py
@@ -146,7 +149,8 @@ tests/
 │   ├── test_json_utils.py  test_main.py  test_router.py  test_security.py
 │   ├── test_server.py  test_services.py  test_static.py
 │   ├── test_outreach_api.py     # outreach API integration tests
-│   └── test_outreach_permissions_api.py  # permission endpoints + CSRF tests
+│   ├── test_outreach_permissions_api.py  # permission endpoints + CSRF tests
+│   └── test_outreach_unsubscribe_api.py  # public /unsubscribe/{token} endpoint tests
 └── e2e/                         # Playwright browser tests
     ├── conftest.py
     └── test_dashboard_e2e.py
@@ -167,7 +171,9 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 | `app/dashboard/security.py` | Sessions, CSRF and bind guard — dashboard auth-critical |
 | `app/outreach/service.py` | Send gating (approval + env + quiet hours + hourly/daily limits + pacing/retry + compliance + marketing-permission) — safety-critical |
 | `app/outreach/permissions.py` | Permission-evidence quality (consent, fails closed) — safety-critical |
-| `app/outreach/compliance.py` | Unsubscribe/footer + suppression enforcement — do not weaken |
+| `app/outreach/tokens.py` | Unsubscribe capability tokens (HMAC-SHA256, expiring, keyed address digest — no PII in the URL, constant-time verify, fails closed) — safety-critical |
+| `app/outreach/compliance.py` | Unsubscribe/footer + suppression enforcement — do not weaken; a missing/invalid public unsubscribe link blocks the send |
+| `app/dashboard/handlers/unsubscribe.py` | Public (unguarded) token-authenticated opt-out intake — safety-critical |
 | `app/database/db.py` | `Database._migrate()` — additive, idempotent schema upgrades (never drop user data); `schema_version` ledger via SQLite `user_version` |
 | `app/config/defaults/*.json` | Tunables — edit here, not in code |
 

@@ -16,10 +16,44 @@ not installed. See `docs/TOOLING.md`.
   dashboard (`python -m app.dashboard`).
 - Gated, draft-first outreach in `app/outreach/` (sending hard-disabled by
   default; requires an explicit enable plus per-campaign approval), including a
-  recorded-permission (consent) gate for marketing sends and suppression-aware
-  follow-up drafting with reply/bounce cancellation.
+  recorded-permission (consent) gate for marketing sends, a signed/expiring
+  public unsubscribe link with a working opt-out intake route, and
+  suppression-aware follow-up drafting with reply/bounce cancellation.
 - Invariants enforced by `.opencode/skills/lead-agent-invariants/SKILL.md`, the
   `permission.skill` deny list, and `tests/test_project_policy.py`.
+
+## Recently landed (unsubscribe / opt-out pass)
+
+- **Signed, expiring unsubscribe links.** `app/outreach/tokens.py` mints a
+  compact, size-bounded `v1.<payload>.<signature>` capability (HMAC-SHA256 over
+  the exact body, constant-time compare) that binds a keyed digest of the
+  recipient address (`h`), the originating draft (`d`), the purpose (`p`) and an
+  expiry (`x`) — the plaintext address never travels in the URL, and the endpoint
+  resolves it from the draft and re-derives the digest. `build_unsubscribe_url`
+  emits a real `https` link only
+  when a *public* base URL **and** a signing secret are configured; otherwise it
+  returns `""` and `check_compliance` blocks the send — the old non-functional
+  `mailto:unsubscribe@localhost` fail-open is gone. `validate_unsubscribe_url`
+  rejects empty, `mailto:`, and loopback hosts.
+- **Public opt-out endpoint.** `app/dashboard/handlers/unsubscribe.py` serves
+  `GET/POST /unsubscribe/{token}`. `GET` renders a confirmation page only (so
+  link scanners/mail prefetch cannot unsubscribe anyone); `POST` applies it. The
+  route is deliberately **not** session-guarded — the signed token *is* the
+  capability, so there is no ambient cookie authority to protect with CSRF. It
+  returns `503` until configured, `400` for malformed/expired/forged tokens
+  (never revealing whether an address exists), and never redirects.
+- **Opt-out semantics.** `service.process_unsubscribe` suppresses the address,
+  withdraws the matching marketing permission (never re-creating it) and cancels
+  pending drafts, including scheduled follow-ups. It is idempotent; suppression
+  and permission stay independent — removing a suppression does not restore the
+  permission, and neither replies nor bounces ever do.
+- **Log hygiene.** The dashboard access log redacts the token segment of
+  `/unsubscribe/...` paths.
+- **Config.** `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET`,
+  `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` (public `http(s)` only) and
+  `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_TOKEN_TTL_DAYS` (default 180).
+- **Tests.** `tests/test_outreach_unsubscribe.py` and
+  `tests/dashboard/test_outreach_unsubscribe_api.py`.
 
 ## Recently landed (this hardening pass)
 
@@ -215,11 +249,15 @@ These are hard constraints from the invariants skill, not preferences:
 
 ### Live-marketing-send blockers (code)
 
-- **No functional unsubscribe intake.** `app/outreach/compliance.py`'s
-  `build_unsubscribe_url` only composes a URL; there is no server-side route
-  that records an opt-out into `outreach_suppression`, so the default
-  `mailto:unsubscribe@localhost` footer is non-functional. Live marketing sends
-  stay blocked until an intake route writes suppressions.
+- **Unsubscribe intake exists but is not publicly reachable.** A signed,
+  token-authenticated opt-out route (`GET/POST /unsubscribe/{token}`,
+  `app/dashboard/handlers/unsubscribe.py`) now records opt-outs into
+  `outreach_suppression` and withdraws the marketing permission, and
+  `build_unsubscribe_url` only produces a link when a public base URL and signing
+  secret are configured. The code path is complete and tested, but the URL must
+  still be hosted/reverse-proxied so a recipient can reach it (see the external
+  prerequisites below); until then the route returns `503` and sending stays
+  blocked.
 - **Permission evidence authenticity is unverified.** The system enforces a
   recognized `PermissionBasis` and a reviewable evidence reference, but the
   truthfulness of that evidence is operator-attested; it is not independently
@@ -227,6 +265,12 @@ These are hard constraints from the invariants skill, not preferences:
 
 ### External operational prerequisites (not code)
 
+- **The unsubscribe endpoint needs public hosting + a signing secret.** The
+  `GET/POST /unsubscribe/{token}` route runs inside the local dashboard, so
+  exposing it to the public internet (reverse proxy / hosting / TLS) and setting
+  `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` + `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET`
+  are operator steps outside this repository. Until they are done, the link
+  cannot be built and marketing sends stay blocked.
 - **Email provider auth is interactive.** SMTP/OAuth setup for the sender
   address cannot be completed by the agent; real sending stays disabled until it
   is configured and verified.
@@ -238,6 +282,7 @@ These are hard constraints from the invariants skill, not preferences:
 - **Dashboard visual match is unverified.** No reference design (e.g. a Stitch
   export) was provided, so an exact theme match is unconfirmed.
 
-Real bulk sending is **not production-ready** and stays disabled until a
-functional unsubscribe intake exists, the provider is configured and verified,
-and sender-domain authentication is in place.
+Real bulk sending is **not production-ready** and stays disabled until the
+unsubscribe endpoint is publicly hosted with a signing secret configured, the
+provider is configured and verified, and sender-domain authentication is in
+place.
