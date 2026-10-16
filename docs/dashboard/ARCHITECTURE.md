@@ -304,7 +304,9 @@ upgrades in place (SQLite cannot alter a `CHECK` constraint), then re-runs
 Provider selection (`providers.build_provider`) defaults to `FakeEmailProvider`
 (no network I/O); `SmtpEmailProvider` is only constructed for
 `LEAD_AGENT_OUTREACH_PROVIDER=smtp` and never logs credentials or message bodies
-on failure.
+on failure. Its STARTTLS path passes a verifying `ssl.create_default_context()`
+(`CERT_REQUIRED` plus hostname check) instead of the standard library default,
+which would skip certificate verification.
 
 ## 5. Frontend (design-first)
 

@@ -22,7 +22,7 @@ update check. `archify doctor` should report all `[ok]`.
 $env:ARCHIFY_UPDATE_CHECK_DISABLED="1"
 $cliJs = ".agents\skills\archify\bin\archify.mjs"
 $repo  = (Get-Location).Path
-$cand  = ".archify\architecture-lead-agent-20261016-175352\candidate.json"
+$cand  = ".archify\architecture-lead-agent-20261016-190834\candidate.json"
 
 # validate the spec (no browser)
 node $cliJs validate architecture $cand --repo-root $repo
@@ -30,11 +30,11 @@ node $cliJs validate architecture $cand --repo-root $repo
 # validate + render + check + browser-check in one pass
 # (--quality standard matches this repo's artifact; the CLI default is showcase)
 node $cliJs finalize architecture $cand `
-    ".archify\architecture-lead-agent-20261016-175352\lead-agent-architecture.html" `
+    ".archify\architecture-lead-agent-20261016-190834\lead-agent-architecture.html" `
     --quality standard --json --repo-root $repo
 
 # independent browser provenance check
-node $cliJs browser-check ".archify\architecture-lead-agent-20261016-175352\lead-agent-architecture.html" `
+node $cliJs browser-check ".archify\architecture-lead-agent-20261016-190834\lead-agent-architecture.html" `
     --json --require-provenance
 ```
 
@@ -56,7 +56,7 @@ variable holding `"node script.mjs"`, so `& $cli validate ...` fails with
   can pass while route readability still needs a look.
 
 **Artifact for this repo**:
-`.archify/architecture-lead-agent-20261016-175352/lead-agent-architecture.html`.
+`.archify/architecture-lead-agent-20261016-190834/lead-agent-architecture.html`.
 
 **Refresh with the codemaps**: `/update-codemaps` refreshes both `docs/CODEMAPS/*`
 and this Archify render; the `docs/CODEMAPS/ARCHITECTURE.md` prose points at the

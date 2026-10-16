@@ -9,7 +9,7 @@ runs on the operator's machine. The dashboard additionally exposes a
 unless explicitly enabled and each campaign approved (see `app/outreach/`).
 
 For a visual render of this same system see the finalized Archify artifact at
-`.archify/architecture-lead-agent-20261016-175352/lead-agent-architecture.html`
+`.archify/architecture-lead-agent-20261016-190834/lead-agent-architecture.html`
 (local, gitignored generated output — refresh it together with these codemaps via
 `/update-codemaps`, per `docs/TOOLING.md`).
 
@@ -126,7 +126,7 @@ pipeline.
 | Geocoding / search | Nominatim + Overpass API (`discovery/overpass.py`) | Retries 408/429/502/503/504 (max 3, 8s backoff) |
 | Target websites | `research/fetcher.py` | Identifying UA, crawl delay, same-host crawl, disk cache, injectable resolver |
 | Optional AI | `opportunities/ai.py` | OpenAI-compatible, disabled unless configured, local/free |
-| Email delivery (outreach) | `app/outreach/providers.py` | Default `fake` (no network); `smtp` only when configured **and** sending enabled + campaign approved. Never logs body/credentials. |
+| Email delivery (outreach) | `app/outreach/providers.py` | Default `fake` (no network); `smtp` only when configured **and** sending enabled + campaign approved. STARTTLS uses a verifying `ssl.create_default_context()` (certificate + hostname checked). Never logs body/credentials. |
 | Browser (dashboard SPA) | `app/dashboard/static/` served by `app/dashboard/server.py` | Same-origin only; strict CSP `default-src 'self'` — no inline scripts/styles/handlers |
 | LAN clients | `app/dashboard/server.py` (`ThreadingHTTPServer`) | Loopback by default; non-loopback requires a password; `0.0.0.0`/`::` refused unless explicitly allowed |
 | Filesystem | `data/` (SQLite), reports/exports, `data/dashboard/jobs.db` | `data/` is user test output — never modify; the dashboard's job DB is additive under `data/dashboard/` |

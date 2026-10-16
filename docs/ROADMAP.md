@@ -127,6 +127,18 @@ not installed. See `docs/TOOLING.md`.
   the Archify render was refreshed against the current commit (its own note is
   below).
 
+## Recently landed (transport-security pass)
+
+- **SMTP STARTTLS now authenticates the server.** `SmtpEmailProvider` previously
+  called `smtplib.SMTP.starttls()` with no context; the standard-library default
+  (`ssl._create_stdlib_context()`) sets `CERT_NONE` and `check_hostname=False`, so
+  the TLS handshake did not verify the server certificate. It now passes a
+  verifying `ssl.create_default_context()` (`CERT_REQUIRED`, hostname checked).
+  Guarded by the STARTTLS assertions in `tests/test_outreach.py`; no real socket
+  or email is used in tests.
+- **Migration default asserted.** `test_legacy_schema_is_migrated_additively`
+  now asserts a rebuilt `outreach_drafts` row defaults to `purpose = MARKETING`.
+
 ## Engineering backlog (ordered)
 
 1. **Run CI on GitHub — done.** `.github/workflows/ci.yml` has executed on a
@@ -156,8 +168,8 @@ ungated sending — those conflict with the invariants regardless of convenience
 |-----------|------------|--------------------|---------|
 | Context7 | Remote docs MCP for library/API docs | Free, current docs for the repo's dependencies; consumed by the `docs-lookup` subagent | **In use** — scoped to `docs-lookup` (least privilege) |
 | Chrome DevTools MCP | Google's Chrome debugging/automation MCP | Debugs the zero-build dashboard SPA (console/network/a11y/perf) | **Adopted** — optional, hardened, approval-gated (`docs/TOOLING.md`) |
-| Graphify | On-device code knowledge-graph MCP (OSS `graphifyy` + hosted) | Small codebase; codemaps already cover structure. Hosted variant is an external service | Low priority; hosted rejected |
-| Ponytail | "Lazy senior dev" YAGNI ruleset (skill/MCP, MIT, local) | Overlaps `coding-standards`; marginal for this repo | Low priority |
+| Graphify | On-device code knowledge-graph MCP (OSS; the npm `graphifyy` name now re-exports `@sentropic/graphify`, hosted variant separate) | Small codebase; codemaps already cover structure. Hosted variant is an external service | Low priority; hosted rejected |
+| Ponytail | "Lazy senior dev" YAGNI ruleset (skill/MCP, MIT, local) — **the npm package named `ponytail` is unrelated; the exact artifact could not be verified** | Overlaps `coding-standards`; marginal for this repo | Low priority; identity unverified |
 | AgentSkills | Skill packaging/spec concept | The repo already ships skills; nothing to add | No action |
 | Memanto | Agent long-term memory MCP | Requires a Moorcheh cloud API key → external service | Rejected (external service) |
 | Agent-Reach | Internet/social access CLI + MCP (Twitter/Reddit/YouTube/…, cookies, Exa) | Bypasses the checker/fetcher and touches social platforms | Rejected (harvesting/scraping) |
