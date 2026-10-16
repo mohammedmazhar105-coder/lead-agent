@@ -5,7 +5,7 @@ from __future__ import annotations
 # On-disk schema version, recorded in SQLite's ``user_version`` pragma by
 # :class:`app.database.db.Database`. Bump when ``SCHEMA_SQL`` or a migration
 # changes the layout so a stale database is detected instead of misread.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS businesses (
@@ -178,6 +178,8 @@ CREATE TABLE IF NOT EXISTS outreach_drafts (
     step                 INTEGER NOT NULL DEFAULT 0,
     follow_up_of         INTEGER,
     due_at               TEXT NOT NULL DEFAULT '',
+    purpose              TEXT NOT NULL DEFAULT 'MARKETING' CHECK (
+        purpose IN ('MARKETING','TRANSACTIONAL')),
     UNIQUE (campaign_id, business_id, step)
 );
 CREATE INDEX IF NOT EXISTS idx_outreach_drafts_campaign
@@ -196,6 +198,27 @@ CREATE TABLE IF NOT EXISTS outreach_suppression (
     note        TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT ''
 );
+
+-- Documented permission (consent) to contact one address for one purpose. A
+-- marketing send is refused unless a matching ACTIVE row exists. Rows are kept
+-- (status WITHDRAWN) rather than deleted so the audit history is never lost.
+CREATE TABLE IF NOT EXISTS outreach_permissions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    email_norm      TEXT NOT NULL,
+    purpose         TEXT NOT NULL CHECK (purpose IN ('MARKETING','TRANSACTIONAL')),
+    basis           TEXT NOT NULL CHECK (
+        basis IN ('CONSENT','INBOUND_REQUEST','EXISTING_CUSTOMER','CONTRACT')),
+    evidence        TEXT NOT NULL DEFAULT '',
+    evidence_source TEXT NOT NULL DEFAULT '',
+    recorded_by     TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL CHECK (status IN ('ACTIVE','WITHDRAWN')),
+    created_at      TEXT NOT NULL DEFAULT '',
+    updated_at      TEXT NOT NULL DEFAULT '',
+    withdrawn_at    TEXT NOT NULL DEFAULT '',
+    UNIQUE (email_norm, purpose)
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_permissions_email
+    ON outreach_permissions(email_norm);
 
 CREATE TABLE IF NOT EXISTS outreach_send_attempts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

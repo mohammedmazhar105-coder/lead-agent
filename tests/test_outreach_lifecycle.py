@@ -239,6 +239,14 @@ def test_edit_refused_once_sent():
     campaign, draft = _draft_ready(store, repository)
     service.approve_draft(store, _settings(), draft.id)
     service.approve_campaign(store, campaign.id)
+    service.record_permission(
+        store,
+        email="owner1@acme.example",
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
     service.send_campaign(store, _settings(), campaign.id, provider=FakeEmailProvider())
 
     try:
@@ -325,6 +333,14 @@ def test_queue_then_send_picks_up_queued_drafts():
 
     queued = service.queue_campaign(store, campaign.id)
     assert [d.status for d in queued] == [DraftStatus.QUEUED]
+    service.record_permission(
+        store,
+        email="owner1@acme.example",
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
 
     attempts = service.send_campaign(
         store, _settings(), campaign.id, provider=FakeEmailProvider()
@@ -346,6 +362,15 @@ def test_hourly_limit_blocks_extra_sends():
         service.import_recipient(store, draft.id, f"owner{draft.id}@acme.example")
         service.approve_draft(store, _settings(), draft.id)
     service.approve_campaign(store, campaign.id)
+    for draft in drafts:
+        service.record_permission(
+            store,
+            email=f"owner{draft.id}@acme.example",
+            basis="CONSENT",
+            evidence="Signed marketing consent form dated 2026-05-01",
+            evidence_source="consent_form",
+            recorded_by="operator:alex",
+        )
 
     attempts = service.send_campaign(
         store,
@@ -382,7 +407,15 @@ def test_quiet_hours_block_send():
     else:  # pragma: no cover
         raise AssertionError("expected ValueError during quiet hours")
 
-    # Outside quiet hours the send proceeds.
+    # Outside quiet hours the send proceeds (marketing permission on record).
+    service.record_permission(
+        store,
+        email="owner1@acme.example",
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
     attempts = service.send_campaign(
         store,
         _settings(
@@ -402,6 +435,14 @@ def test_transient_failure_is_retried_then_succeeds():
     campaign, draft = _draft_ready(store, repository)
     service.approve_draft(store, _settings(), draft.id)
     service.approve_campaign(store, campaign.id)
+    service.record_permission(
+        store,
+        email="owner1@acme.example",
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
 
     provider = _FlakyProvider(fail_times=2)
     slept: list[float] = []

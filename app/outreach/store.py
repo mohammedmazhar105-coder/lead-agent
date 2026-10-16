@@ -22,6 +22,10 @@ from app.outreach.models import (
     CampaignStatus,
     Draft,
     DraftStatus,
+    MessagePurpose,
+    PermissionBasis,
+    PermissionRecord,
+    PermissionStatus,
     SendAttempt,
     SendStatus,
     SuppressionEntry,
@@ -125,9 +129,9 @@ class OutreachStore:
                 weakness_summary, evidence_json, validation_json, ungrounded_json,
                 created_at, updated_at, approved_at, sent_at,
                 edited_at, queued_at, replied_at, bounced_at,
-                step, follow_up_of, due_at
+                step, follow_up_of, due_at, purpose
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      ?, ?, ?)
+                      ?, ?, ?, ?)
             ON CONFLICT(campaign_id, business_id, step) DO UPDATE SET
                 recipient_email = excluded.recipient_email,
                 recipient_email_norm = excluded.recipient_email_norm,
@@ -177,7 +181,8 @@ class OutreachStore:
                     THEN outreach_drafts.bounced_at
                     ELSE excluded.bounced_at END,
                 due_at = excluded.due_at,
-                follow_up_of = excluded.follow_up_of
+                follow_up_of = excluded.follow_up_of,
+                purpose = excluded.purpose
             """,
             (
                 draft.campaign_id,
@@ -205,6 +210,7 @@ class OutreachStore:
                 draft.step,
                 draft.follow_up_of,
                 draft.due_at,
+                str(draft.purpose),
             ),
         )
         self.connection.commit()
@@ -441,6 +447,95 @@ class OutreachStore:
         ).fetchall()
         return [_row_to_suppression(row) for row in rows]
 
+    # --- permissions ----------------------------------------------------
+
+    def record_permission(self, record: PermissionRecord) -> PermissionRecord:
+        """Insert or update the permission for (email, purpose).
+
+        Re-recording is treated as re-consent: it reactivates a withdrawn record
+        and clears ``withdrawn_at``. The original ``created_at`` is preserved so
+        the first time consent was captured is never lost.
+        """
+        now = utc_now()
+        norm = normalize_email(record.email)
+        self.connection.execute(
+            """
+            INSERT INTO outreach_permissions (
+                email_norm, purpose, basis, evidence, evidence_source, recorded_by,
+                status, created_at, updated_at, withdrawn_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(email_norm, purpose) DO UPDATE SET
+                basis = excluded.basis,
+                evidence = excluded.evidence,
+                evidence_source = excluded.evidence_source,
+                recorded_by = excluded.recorded_by,
+                status = excluded.status,
+                updated_at = excluded.updated_at,
+                withdrawn_at = excluded.withdrawn_at
+            """,
+            (
+                norm,
+                str(record.purpose),
+                str(record.basis),
+                record.evidence,
+                record.evidence_source,
+                record.recorded_by,
+                str(record.status),
+                record.created_at or now,
+                now,
+                record.withdrawn_at,
+            ),
+        )
+        self.connection.commit()
+        found = self.get_permission(norm, record.purpose)
+        assert found is not None
+        return found
+
+    def get_permission(
+        self, email: str, purpose: MessagePurpose = MessagePurpose.MARKETING
+    ) -> PermissionRecord | None:
+        row = self.connection.execute(
+            "SELECT * FROM outreach_permissions WHERE email_norm = ? AND purpose = ?",
+            (normalize_email(email), str(purpose)),
+        ).fetchone()
+        return _row_to_permission(row) if row else None
+
+    def get_active_permission(
+        self, email: str, purpose: MessagePurpose = MessagePurpose.MARKETING
+    ) -> PermissionRecord | None:
+        """Return the ACTIVE permission for (email, purpose), or ``None``."""
+        row = self.connection.execute(
+            "SELECT * FROM outreach_permissions "
+            "WHERE email_norm = ? AND purpose = ? AND status = 'ACTIVE'",
+            (normalize_email(email), str(purpose)),
+        ).fetchone()
+        return _row_to_permission(row) if row else None
+
+    def withdraw_permission(
+        self, email: str, purpose: MessagePurpose = MessagePurpose.MARKETING
+    ) -> PermissionRecord | None:
+        """Mark a permission WITHDRAWN (kept for audit), or ``None`` if absent."""
+        now = utc_now()
+        cursor = self.connection.execute(
+            """
+            UPDATE outreach_permissions
+            SET status = ?, withdrawn_at = ?, updated_at = ?
+            WHERE email_norm = ? AND purpose = ?
+            """,
+            (str(PermissionStatus.WITHDRAWN), now, now, normalize_email(email), str(purpose)),
+        )
+        self.connection.commit()
+        if cursor.rowcount == 0:
+            return None
+        return self.get_permission(email, purpose)
+
+    def list_permissions(self, limit: int = 500, offset: int = 0) -> list[PermissionRecord]:
+        rows = self.connection.execute(
+            "SELECT * FROM outreach_permissions ORDER BY id DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
+        return [_row_to_permission(row) for row in rows]
+
     # --- send attempts --------------------------------------------------
 
     def add_send_attempt(self, attempt: SendAttempt) -> SendAttempt:
@@ -591,6 +686,7 @@ def _row_to_draft(row: sqlite3.Row) -> Draft:
         follow_up_of=(
             int(row["follow_up_of"]) if row["follow_up_of"] is not None else None
         ),
+        purpose=MessagePurpose(row["purpose"]),
     )
 
 
@@ -601,6 +697,22 @@ def _row_to_suppression(row: sqlite3.Row) -> SuppressionEntry:
         reason=row["reason"],
         note=row["note"],
         created_at=row["created_at"],
+    )
+
+
+def _row_to_permission(row: sqlite3.Row) -> PermissionRecord:
+    return PermissionRecord(
+        id=int(row["id"]),
+        email=row["email_norm"],
+        purpose=MessagePurpose(row["purpose"]),
+        basis=PermissionBasis(row["basis"]),
+        evidence=row["evidence"],
+        evidence_source=row["evidence_source"],
+        recorded_by=row["recorded_by"],
+        status=PermissionStatus(row["status"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        withdrawn_at=row["withdrawn_at"],
     )
 
 

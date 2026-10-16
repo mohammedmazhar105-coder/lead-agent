@@ -102,9 +102,18 @@ def _sent(
         store, repository, settings, campaign.id, [business_id]
     )[0]
     assert draft.id is not None
-    service.import_recipient(store, draft.id, f"owner{draft.id}@acme.example")
+    recipient = f"owner{draft.id}@acme.example"
+    service.import_recipient(store, draft.id, recipient)
     service.approve_draft(store, settings, draft.id)
     service.approve_campaign(store, campaign.id)
+    service.record_permission(
+        store,
+        email=recipient,
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
     service.send_campaign(store, settings, campaign.id, provider=FakeEmailProvider())
     return campaign, store.get_draft(draft.id)
 
@@ -180,6 +189,15 @@ def test_schedule_followups_for_campaign_covers_all_sent():
         service.import_recipient(store, draft.id, f"owner{draft.id}@acme.example")
         service.approve_draft(store, settings, draft.id)
     service.approve_campaign(store, campaign.id)
+    for draft in drafts:
+        service.record_permission(
+            store,
+            email=f"owner{draft.id}@acme.example",
+            basis="CONSENT",
+            evidence="Signed marketing consent form dated 2026-05-01",
+            evidence_source="consent_form",
+            recorded_by="operator:alex",
+        )
     service.send_campaign(store, settings, campaign.id, provider=FakeEmailProvider())
 
     produced = service.schedule_followups_for_campaign(

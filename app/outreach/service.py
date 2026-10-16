@@ -44,11 +44,16 @@ from app.outreach.models import (
     Draft,
     DraftStatus,
     EligibilityStatus,
+    MessagePurpose,
+    PermissionBasis,
+    PermissionRecord,
+    PermissionStatus,
     ProspectAssessment,
     SendAttempt,
     SendStatus,
     SuppressionEntry,
 )
+from app.outreach.permissions import permission_evidence_problem
 from app.outreach.providers import EmailProvider, OutgoingMessage, SendResult, build_provider
 from app.outreach.store import OutreachStore
 
@@ -783,6 +788,139 @@ def import_recipient(
     return updated
 
 
+def _coerce_purpose(purpose: MessagePurpose | str) -> MessagePurpose:
+    try:
+        return MessagePurpose(purpose)
+    except ValueError as exc:
+        raise ValueError(f"unknown permission purpose: {purpose!r}") from exc
+
+
+def _coerce_basis(basis: PermissionBasis | str) -> PermissionBasis:
+    try:
+        return PermissionBasis(basis)
+    except ValueError as exc:
+        raise ValueError(f"unknown permission basis: {basis!r}") from exc
+
+
+def record_permission(
+    store: OutreachStore,
+    *,
+    email: str,
+    basis: PermissionBasis | str,
+    evidence: str,
+    evidence_source: str,
+    recorded_by: str,
+    purpose: MessagePurpose | str = MessagePurpose.MARKETING,
+) -> PermissionRecord:
+    """Record (or re-record) documented permission to contact an address.
+
+    Fails closed: the address must be valid and the evidence must name its
+    source and the operator who recorded it and be substantial enough to
+    review. Re-recording reactivates a previously withdrawn permission (fresh
+    consent) and is audited.
+    """
+    clean = normalize_email(email)
+    if not is_valid_email(clean):
+        raise ValueError("permission email is not valid")
+    purpose_value = _coerce_purpose(purpose)
+    basis_value = _coerce_basis(basis)
+    problem = permission_evidence_problem(
+        evidence=evidence,
+        evidence_source=evidence_source,
+        recorded_by=recorded_by,
+        email=clean,
+    )
+    if problem is not None:
+        raise ValueError(problem)
+    saved = store.record_permission(
+        PermissionRecord(
+            email=clean,
+            purpose=purpose_value,
+            basis=basis_value,
+            evidence=evidence.strip(),
+            evidence_source=evidence_source.strip(),
+            recorded_by=recorded_by.strip(),
+            status=PermissionStatus.ACTIVE,
+        )
+    )
+    store.record_audit(
+        "permission_recorded", entity_type="permission", entity_id=saved.id,
+        detail={"email": clean, "purpose": str(purpose_value), "basis": str(basis_value)},
+    )
+    return saved
+
+
+def withdraw_permission(
+    store: OutreachStore,
+    *,
+    email: str,
+    purpose: MessagePurpose | str = MessagePurpose.MARKETING,
+    reason: str = "",
+) -> PermissionRecord:
+    """Withdraw recorded permission and cancel any pending drafts to the address.
+
+    Raises ``LookupError`` when no permission is recorded so a caller can never
+    believe an opt-out was honoured when it silently was not.
+    """
+    clean = normalize_email(email)
+    purpose_value = _coerce_purpose(purpose)
+    withdrawn = store.withdraw_permission(clean, purpose_value)
+    if withdrawn is None:
+        raise LookupError(f"no permission recorded for {clean}")
+    cancelled = _cancel_drafts_in_review_for_email(
+        store, clean, reason=reason or "permission_withdrawn"
+    )
+    store.record_audit(
+        "permission_withdrawn", entity_type="permission", entity_id=withdrawn.id,
+        detail={
+            "email": clean,
+            "purpose": str(purpose_value),
+            "reason": reason,
+            "cancelled": len(cancelled),
+        },
+    )
+    return withdrawn
+
+
+def _cancel_drafts_in_review_for_email(
+    store: OutreachStore, email: str, *, reason: str = ""
+) -> list[Draft]:
+    """Reject every draft still in review (DRAFT) addressed to ``email``.
+
+    Withdrawal only cancels drafts an operator has not approved yet. Already
+    approved or queued drafts are left in place so the send gate can block them
+    explicitly, producing an auditable BLOCKED attempt rather than silently
+    dropping the message.
+    """
+    cancelled: list[Draft] = []
+    for draft in store.list_drafts_for_recipient(email):
+        if draft.id is None or draft.status is not DraftStatus.DRAFT:
+            continue
+        updated = store.set_draft_status(draft.id, DraftStatus.REJECTED)
+        if updated is None:
+            continue
+        store.record_audit(
+            "draft_cancelled_permission", entity_type="draft", entity_id=draft.id,
+            detail={"reason": reason, "via": "email"},
+        )
+        cancelled.append(updated)
+    return cancelled
+
+
+def permission_active(
+    store: OutreachStore,
+    email: str,
+    purpose: MessagePurpose | str = MessagePurpose.MARKETING,
+) -> bool:
+    """Whether an ACTIVE permission of ``purpose`` is recorded for ``email``."""
+    return store.get_active_permission(email, _coerce_purpose(purpose)) is not None
+
+
+def has_marketing_permission(store: OutreachStore, email: str) -> bool:
+    """Whether an ACTIVE marketing permission is recorded for ``email``."""
+    return permission_active(store, email, MessagePurpose.MARKETING)
+
+
 def compose_outgoing(settings: Settings, draft: Draft) -> tuple[OutgoingMessage, list[str]]:
     """Compose the final message (with footer) and its compliance problems."""
     config = load_outreach(settings.outreach_file or None)
@@ -938,6 +1076,23 @@ def send_campaign(
     return attempts
 
 
+def _permission_block(
+    store: OutreachStore, settings: Settings, draft: Draft
+) -> str | None:
+    """Block a marketing draft that lacks an ACTIVE permission record.
+
+    Transactional messages (for example a reply the prospect asked for) are not
+    gated by marketing permission. The switch defaults on and fails closed.
+    """
+    if not settings.outreach_require_permission:
+        return None
+    if draft.purpose is not MessagePurpose.MARKETING:
+        return None
+    if store.get_active_permission(draft.recipient_email, MessagePurpose.MARKETING) is None:
+        return "recipient has no recorded marketing permission"
+    return None
+
+
 def _preflight_block(
     store: OutreachStore,
     settings: Settings,
@@ -952,6 +1107,9 @@ def _preflight_block(
         if draft.id is not None:
             store.set_draft_status(draft.id, DraftStatus.SUPPRESSED)
         return "recipient is suppressed"
+    permission_problem = _permission_block(store, settings, draft)
+    if permission_problem is not None:
+        return permission_problem
     return None
 
 
@@ -991,10 +1149,13 @@ __all__ = [
     "create_campaign",
     "edit_draft",
     "generate_drafts",
+    "has_marketing_permission",
     "import_recipient",
     "mark_bounced",
     "mark_replied",
+    "permission_active",
     "queue_campaign",
+    "record_permission",
     "regenerate_draft",
     "reject_draft",
     "schedule_followup",
@@ -1002,4 +1163,5 @@ __all__ = [
     "send_campaign",
     "set_campaign_status",
     "suppress_recipient",
+    "withdraw_permission",
 ]

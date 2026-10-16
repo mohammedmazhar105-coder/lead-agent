@@ -117,6 +117,9 @@ class Settings:
     # campaign has been approved. Drafting and review work regardless.
     outreach_file: str = ""
     outreach_sending_enabled: bool = False
+    # Require a recorded, reviewable permission (consent) record before a
+    # marketing draft may be sent. Fails closed: default on.
+    outreach_require_permission: bool = True
     # "fake" records sends without any network I/O; "smtp" performs real sends.
     outreach_provider: str = "fake"
     # Hard cap on real sends per campaign per calendar day (local date).
@@ -194,6 +197,9 @@ class Settings:
             outreach_file=_get_str(env, "LEAD_AGENT_OUTREACH_FILE", ""),
             outreach_sending_enabled=_get_bool(
                 env, "LEAD_AGENT_OUTREACH_SENDING_ENABLED", False
+            ),
+            outreach_require_permission=_get_bool(
+                env, "LEAD_AGENT_OUTREACH_REQUIRE_PERMISSION", True
             ),
             outreach_provider=_get_str(env, "LEAD_AGENT_OUTREACH_PROVIDER", "fake"),
             outreach_daily_limit=_get_int(

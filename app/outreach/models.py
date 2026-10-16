@@ -47,6 +47,36 @@ class SendStatus(StrEnum):
     BLOCKED = "BLOCKED"
 
 
+class MessagePurpose(StrEnum):
+    """Why a message is being sent. Drives the permission requirement.
+
+    ``MARKETING`` (prospecting/cold outreach) requires a recorded permission;
+    ``TRANSACTIONAL`` (a reply in an existing relationship) does not. The
+    conservative default everywhere is ``MARKETING``.
+    """
+
+    MARKETING = "MARKETING"
+    TRANSACTIONAL = "TRANSACTIONAL"
+
+
+class PermissionBasis(StrEnum):
+    """The recognized legal/permission basis behind an outreach record.
+
+    A public email address alone is never a basis; each of these requires a
+    recorded, reviewable evidence reference.
+    """
+
+    CONSENT = "CONSENT"
+    INBOUND_REQUEST = "INBOUND_REQUEST"
+    EXISTING_CUSTOMER = "EXISTING_CUSTOMER"
+    CONTRACT = "CONTRACT"
+
+
+class PermissionStatus(StrEnum):
+    ACTIVE = "ACTIVE"
+    WITHDRAWN = "WITHDRAWN"
+
+
 @dataclass(frozen=True)
 class Weakness:
     """An evidence-backed reason a business would benefit from automation."""
@@ -125,6 +155,33 @@ class Draft:
     step: int = 0
     due_at: str = ""
     follow_up_of: int | None = None
+    # Why this message is being sent. Defaults to MARKETING (prospecting), which
+    # requires a recorded permission at send time. Only an explicit
+    # TRANSACTIONAL draft bypasses the marketing-permission requirement.
+    purpose: MessagePurpose = MessagePurpose.MARKETING
+
+
+@dataclass(frozen=True)
+class PermissionRecord:
+    """A documented permission (consent) for contacting one address.
+
+    Grounded and auditable: every record names the ``basis``, the ``evidence``
+    reference it rests on, where that evidence came from (``evidence_source``),
+    and who recorded it (``recorded_by``). ``email`` is normalized. A withdrawn
+    record is retained (status ``WITHDRAWN``) so the history is never lost.
+    """
+
+    id: int | None = None
+    email: str = ""
+    purpose: MessagePurpose = MessagePurpose.MARKETING
+    basis: PermissionBasis = PermissionBasis.CONSENT
+    evidence: str = ""
+    evidence_source: str = ""
+    recorded_by: str = ""
+    status: PermissionStatus = PermissionStatus.ACTIVE
+    created_at: str = ""
+    updated_at: str = ""
+    withdrawn_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,6 +222,10 @@ __all__ = [
     "Draft",
     "DraftStatus",
     "EligibilityStatus",
+    "MessagePurpose",
+    "PermissionBasis",
+    "PermissionRecord",
+    "PermissionStatus",
     "ProspectAssessment",
     "SendAttempt",
     "SendStatus",

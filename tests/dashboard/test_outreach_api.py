@@ -375,6 +375,17 @@ def _sent_draft(app: DashboardApp, client: Client) -> tuple[int, dict[str, Any]]
     )
     client.post(f"/api/outreach/drafts/{draft['id']}/approve", {})
     client.post(f"/api/outreach/campaigns/{campaign_id}/approve", {})
+    client.post(
+        "/api/outreach/permissions",
+        {
+            "email": "owner@acme.example",
+            "purpose": "MARKETING",
+            "basis": "CONSENT",
+            "evidence": "Signed marketing consent form dated 2026-05-01",
+            "evidence_source": "consent_form",
+            "recorded_by": "operator:alex",
+        },
+    )
     sent = client.post(f"/api/outreach/campaigns/{campaign_id}/send", {})
     assert json_body(sent)["attempts"][0]["status"] == "SENT"
     return campaign_id, draft

@@ -202,11 +202,20 @@ def test_send_blocked_without_compliance_configuration():
     service.import_recipient(store, draft.id, "owner@acme.example")
     service.approve_draft(store, _settings(), draft.id)
     service.approve_campaign(store, campaign.id)
+    service.record_permission(
+        store,
+        email="owner@acme.example",
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
 
     attempts = service.send_campaign(
         store,
         _settings(outreach_physical_address="", outreach_sender_email=""),
         campaign.id,
+        provider=FakeEmailProvider(),
     )
     assert attempts[0].status is SendStatus.BLOCKED
     assert "compliance" in attempts[0].error
@@ -225,6 +234,14 @@ def test_send_success_and_idempotency():
     service.approve_campaign(store, campaign.id)
 
     provider = FakeEmailProvider()
+    service.record_permission(
+        store,
+        email="owner@acme.example",
+        basis="CONSENT",
+        evidence="Signed marketing consent form dated 2026-05-01",
+        evidence_source="consent_form",
+        recorded_by="operator:alex",
+    )
     attempts = service.send_campaign(store, _settings(), campaign.id, provider=provider)
     assert len(attempts) == 1
     assert attempts[0].status is SendStatus.SENT
@@ -254,6 +271,14 @@ def test_send_respects_daily_limit():
         assert draft.id is not None
         service.import_recipient(store, draft.id, f"owner{draft.id}@acme.example")
         service.approve_draft(store, _settings(), draft.id)
+        service.record_permission(
+            store,
+            email=f"owner{draft.id}@acme.example",
+            basis="CONSENT",
+            evidence="Signed marketing consent form dated 2026-05-01",
+            evidence_source="consent_form",
+            recorded_by="operator:alex",
+        )
     service.approve_campaign(store, campaign.id)
 
     attempts = service.send_campaign(store, _settings(), campaign.id, provider=FakeEmailProvider())

@@ -117,6 +117,7 @@ def outreach_config(app: DashboardApp) -> Handler:
                     "delay_days": followups["delay_days"],
                     "max_steps": followups["max_steps"],
                 },
+                "require_permission": settings.outreach_require_permission,
             }
         )
 
@@ -639,6 +640,61 @@ def remove_suppression(app: DashboardApp) -> Handler:
     return handler
 
 
+def list_permissions(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            permissions = store.list_permissions()
+        return Response.json({"permissions": permissions})
+
+    return handler
+
+
+def create_permission(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        try:
+            with app.open_engine() as repository:
+                store = OutreachStore(repository.db)
+                permission = service.record_permission(
+                    store,
+                    email=str(payload.get("email", "")),
+                    purpose=str(payload.get("purpose", "MARKETING")),
+                    basis=str(payload.get("basis", "")),
+                    evidence=str(payload.get("evidence", "")),
+                    evidence_source=str(payload.get("evidence_source", "")),
+                    recorded_by=str(payload.get("recorded_by", "")),
+                )
+        except (ValueError, KeyError) as exc:
+            return Response.error(400, str(exc))
+        return Response.json({"permission": permission}, status=201)
+
+    return handler
+
+
+def withdraw_permission_endpoint(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        email = request.query_one("email", "").strip()
+        if not email:
+            return Response.error(400, "email is required")
+        purpose = request.query_one("purpose", "MARKETING").strip() or "MARKETING"
+        try:
+            with app.open_engine() as repository:
+                store = OutreachStore(repository.db)
+                withdrawn = service.withdraw_permission(
+                    store, email=email, purpose=purpose
+                )
+        except LookupError:
+            return Response.error(404, "permission not found")
+        except ValueError:
+            return Response.error(400, "invalid purpose")
+        return Response.json({"permission": withdrawn})
+
+    return handler
+
+
 def register(router: Router, app: DashboardApp) -> None:
     router.get("/api/outreach/config", app.guard(outreach_config(app)))
     router.get("/api/outreach/campaigns", app.guard(list_campaigns(app)))
@@ -713,6 +769,14 @@ def register(router: Router, app: DashboardApp) -> None:
     router.delete(
         "/api/outreach/suppression",
         app.guard(remove_suppression(app), csrf=True),
+    )
+    router.get("/api/outreach/permissions", app.guard(list_permissions(app)))
+    router.post(
+        "/api/outreach/permissions", app.guard(create_permission(app), csrf=True)
+    )
+    router.delete(
+        "/api/outreach/permissions",
+        app.guard(withdraw_permission_endpoint(app), csrf=True),
     )
 
 
