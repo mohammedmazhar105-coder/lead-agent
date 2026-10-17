@@ -137,8 +137,9 @@ Behaviour and security:
 
 - **Loopback (default):** no password prompt; a session is created automatically,
   but every state-changing request still requires a same-origin CSRF token.
-- **Non-loopback bind** (e.g. `--host 192.168.1.20`): a password hash must be
-  configured (`LEAD_AGENT_DASHBOARD_PASSWORD_HASH`), otherwise startup is refused.
+- **Non-loopback bind** (e.g. `--host 192.168.1.20`): a password must be
+  configured (`LEAD_AGENT_DASHBOARD_PASSWORD`, hashed at startup), otherwise
+  startup is refused.
 - **`0.0.0.0` / `::`** is refused unless `LEAD_AGENT_DASHBOARD_ALLOW_ANY_BIND=true`
   **and** a password is set (loud warning otherwise). Never expose this to the
   public internet.
