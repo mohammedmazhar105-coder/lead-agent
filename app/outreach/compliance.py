@@ -41,17 +41,23 @@ def is_valid_email(email: str) -> bool:
 def validate_unsubscribe_url(url: str) -> str | None:
     """Return a problem string when ``url`` is not a usable public opt-out link.
 
-    A functional unsubscribe link must be an absolute ``http(s)`` URL on a
-    reachable public host. Placeholders such as ``mailto:unsubscribe@localhost``
-    (the old non-functional fallback) and loopback hosts are rejected so they can
-    never satisfy the compliance gate.
+    A functional unsubscribe link must be an absolute **HTTPS** URL on a
+    reachable public host. HTTPS is required in production because the link
+    carries a bearer token that both proves the recipient's identity and acts as
+    the opt-out capability; sending it over plaintext HTTP would let a network
+    observer replay the token. Plain HTTP is therefore rejected outright rather
+    than only being discouraged. Placeholders such as
+    ``mailto:unsubscribe@localhost`` (the old non-functional fallback) and
+    loopback hosts are rejected too, so they can never satisfy the compliance
+    gate. Failing closed here means a misconfigured base URL blocks the send
+    instead of emitting an insecure or broken opt-out link.
     """
     candidate = url.strip()
     if not candidate:
         return "An unsubscribe link is required"
     parts = urlsplit(candidate)
-    if parts.scheme not in ("http", "https"):
-        return "The unsubscribe link must be an http(s) URL"
+    if parts.scheme != "https":
+        return "The unsubscribe link must be an https URL"
     host = (parts.hostname or "").lower()
     if not host:
         return "The unsubscribe link must include a host"
@@ -77,9 +83,10 @@ def build_unsubscribe_url(
     endpoint resolves the address from that draft and re-derives the digest.
 
     Returns an empty string when no base URL, no signing secret or no draft is
-    configured, or when the base URL is not a usable public address. An empty
-    result makes :func:`check_compliance` block the send, so a missing or invalid
-    opt-out path can never produce a non-functional (``mailto:``) link.
+    configured, or when the base URL is not a usable public **HTTPS** address. An
+    empty result makes :func:`check_compliance` block the send, so a missing,
+    insecure or invalid opt-out path can never produce a non-functional
+    (``mailto:``) or plaintext-HTTP link.
     """
     base = (base_url or "").strip().rstrip("/")
     if not base or not secret or draft_id is None:

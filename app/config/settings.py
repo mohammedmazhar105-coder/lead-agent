@@ -145,7 +145,9 @@ class Settings:
     # CAN-SPAM style physical postal address; required to send when enforced.
     outreach_physical_address: str = ""
     # Base URL that unsubscribe links point at (a per-recipient signed token is
-    # appended). Must be a public http(s) address; empty blocks marketing sends.
+    # appended). Must be a public **https** address; empty (or non-HTTPS, or
+    # loopback) blocks marketing sends, because the token is a bearer capability
+    # and must never travel over plaintext.
     outreach_unsubscribe_base_url: str = ""
     # Secret used to sign unsubscribe tokens (HMAC-SHA256). Empty disables the
     # opt-out link, so marketing sends stay blocked until a real secret and

@@ -14,6 +14,19 @@ logger = get_logger(__name__)
 # Unsubscribe tokens are capabilities; never write the full token to logs.
 _REDACT_TOKEN_RE = re.compile(r"(/unsubscribe/)[^?\s\"]+")
 
+
+def redact_log_message(message: str) -> str:
+    """Redact capability tokens from a formatted request-log line.
+
+    The raw request target (``self.requestline``) contains the full
+    ``/unsubscribe/{token}`` path, so it must be scrubbed *before* it reaches a
+    log sink: the token is a bearer capability and a leak in the logs is a leak
+    of the opt-out authority. Only the path segment is replaced; ordinary paths
+    and query strings are left intact.
+    """
+    return _REDACT_TOKEN_RE.sub(r"\1<redacted>", message)
+
+
 _SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -32,7 +45,7 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        message = _REDACT_TOKEN_RE.sub(r"\1<redacted>", format % args)
+        message = redact_log_message(format % args)
         logger.debug("dashboard.http %s", message)
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
@@ -99,4 +112,4 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         self.app = app
 
 
-__all__ = ["DashboardHTTPServer"]
+__all__ = ["DashboardHTTPServer", "redact_log_message"]
