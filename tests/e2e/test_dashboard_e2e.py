@@ -8,8 +8,13 @@ and scoring, bulk jobs, discovery, settings and exports.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from playwright.sync_api import Page, expect
+
+# Absolute path to the bundled demo fixture, filled into the Discover form so the
+# browser test exercises the fixture-file input end to end.
+_DEMO_FIXTURE = Path(__file__).resolve().parents[2] / "examples" / "demo_fixture.json"
 
 
 def test_auto_login_shell(page: Page, app_url: str) -> None:
@@ -53,6 +58,7 @@ def test_bulk_score_navigates_to_jobs(page: Page, app_url: str) -> None:
 def test_discover_queues_job(page: Page, app_url: str) -> None:
     page.goto(app_url + "/#/discover")
     page.locator("select").select_option("fixture")
+    page.get_by_placeholder("examples/demo_fixture.json").fill(str(_DEMO_FIXTURE))
     page.get_by_role("button", name="Start discovery").click()
     expect(page.locator(".toast .t-title")).to_have_text("Discovery queued", timeout=15000)
     expect(page).to_have_url(re.compile(r"#/jobs"))

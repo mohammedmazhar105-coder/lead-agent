@@ -711,8 +711,15 @@ async function renderDiscover() {
   const city = el("input", { placeholder: "e.g. San Diego" });
   const category = el("input", { placeholder: "e.g. med spa" });
   const provider = selectField([["overpass", "overpass (OSM)"], ["fixture", "fixture (local)"]]);
+  const fixture = el("input", { placeholder: "examples/demo_fixture.json" });
+  const fixtureField = field("Fixture file (fixture provider)", fixture);
+  fixtureField.hidden = true;
   const limit = el("input", { type: "number", value: "50", min: "1" });
   const run = el("button", { class: "btn primary", text: "Start discovery" });
+
+  provider.addEventListener("change", () => {
+    fixtureField.hidden = provider.value !== "fixture";
+  });
 
   const form = el("div", { class: "card" },
     el("div", { class: "grid cols-2" },
@@ -721,6 +728,7 @@ async function renderDiscover() {
       field("City", city),
       field("Category", category),
       field("Provider", provider),
+      fixtureField,
       field("Limit", limit)
     ),
     el("div", { class: "mt" }, run)
@@ -731,10 +739,14 @@ async function renderDiscover() {
     if (!country.value.trim()) { toast("Country required", "", "err"); return; }
     run.disabled = true;
     try {
-      await api("POST", "/api/discovery", {
+      const payload = {
         country: country.value.trim(), region: region.value.trim(), city: city.value.trim(),
         category: category.value.trim(), provider: provider.value, limit: Number(limit.value) || 50,
-      });
+      };
+      if (provider.value === "fixture" && fixture.value.trim()) {
+        payload.fixture = fixture.value.trim();
+      }
+      await api("POST", "/api/discovery", payload);
       toast("Discovery queued", "Track progress on the Jobs page.", "ok");
       location.hash = "#/jobs";
     } catch (err) { toast("Discovery failed", err.message, "err"); }

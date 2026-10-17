@@ -1,11 +1,45 @@
 from __future__ import annotations
 
 import json
+import time
 
+from app.config.settings import Settings
 from app.dashboard.app import DashboardApp
 from app.dashboard.config import DashboardSettings
+from app.dashboard.jobs.model import JobStatus
 
 from .conftest import Client, json_body
+
+
+def _wait(app: DashboardApp, job_id: str, timeout: float = 10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = app.job_store.get(job_id)
+        if job is not None and job.status.terminal:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"job {job_id} did not finish: {app.job_store.get(job_id)}")
+
+
+class _StubProvider:
+    """Stand-in discovery provider that never touches the network."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def discover(self, request):
+        return []
+
+
+def _recording_get_provider(calls: list[str]):
+    """Patch target for ``app.dashboard.jobs.handlers.get_provider``."""
+
+    def _get(name, settings):
+        calls.append(str(name))
+        return _StubProvider(str(name))
+
+    return _get
+
 
 # --- session / auth (no password, loopback) --------------------------------
 
@@ -179,6 +213,206 @@ def test_discovery_submits_job(client, tmp_path):
 def test_discovery_bad_limit(client):
     response = client.post("/api/discovery", {"country": "US", "limit": "abc"})
     assert response.status == 400
+
+
+def test_discovery_fixture_forwards_path_to_job(client, tmp_path):
+    fixture = tmp_path / "demo.json"
+    fixture.write_text(json.dumps({"businesses": []}), encoding="utf-8")
+    response = client.post(
+        "/api/discovery",
+        {"country": "US", "provider": "fixture", "fixture": str(fixture), "limit": 5},
+    )
+    assert response.status == 202
+    job = json_body(response)["job"]
+    assert job["type"] == "discover"
+    assert job["params"]["provider"] == "fixture"
+    assert job["params"]["fixture"] == str(fixture)
+
+
+def test_discovery_fixture_without_path_is_rejected(client):
+    before = len(client.app.job_store.list(limit=100))
+    response = client.post("/api/discovery", {"country": "US", "provider": "fixture"})
+    assert response.status == 400
+    assert "fixture" in json_body(response)["error"]["message"].lower()
+    # Nothing is queued: the request fails before the job is submitted.
+    assert len(client.app.job_store.list(limit=100)) == before
+
+
+def test_discovery_fixture_missing_file_is_rejected(client):
+    response = client.post(
+        "/api/discovery",
+        {"country": "US", "provider": "fixture", "fixture": "does/not/exist.json"},
+    )
+    assert response.status == 400
+    assert "not found" in json_body(response)["error"]["message"].lower()
+
+
+def test_discovery_fixture_is_case_insensitive(client):
+    before = len(client.app.job_store.list(limit=100))
+    response = client.post("/api/discovery", {"country": "US", "provider": "FiXtUrE"})
+    assert response.status == 400
+    assert "fixture" in json_body(response)["error"]["message"].lower()
+    assert len(client.app.job_store.list(limit=100)) == before
+
+
+def test_discovery_unknown_provider_is_rejected(client):
+    before = len(client.app.job_store.list(limit=100))
+    response = client.post("/api/discovery", {"country": "US", "provider": "bogus"})
+    assert response.status == 400
+    assert "unknown discovery provider" in json_body(response)["error"]["message"].lower()
+    assert len(client.app.job_store.list(limit=100)) == before
+
+
+def test_discovery_canonicalises_provider_name(client, tmp_path):
+    fixture = tmp_path / "f.json"
+    fixture.write_text(json.dumps({"businesses": []}), encoding="utf-8")
+    # "FIXTURE" is canonicalised to "fixture", so this stays an offline job.
+    response = client.post(
+        "/api/discovery",
+        {"country": "US", "provider": "FIXTURE", "fixture": str(fixture)},
+    )
+    assert response.status == 202
+    job = json_body(response)["job"]
+    assert job["params"]["provider"] == "fixture"
+    assert job["params"]["fixture"] == str(fixture)
+
+
+def test_discovery_fixture_accepts_configured_default(tmp_path):
+    engine = Settings(
+        db_path=str(tmp_path / "engine.db"),
+        cache_dir=str(tmp_path / "cache"),
+        export_dir=str(tmp_path / "export"),
+        fixture_file="examples/demo_fixture.json",
+    )
+    dashboard = DashboardSettings(
+        jobs_db_path=str(tmp_path / "jobs.db"),
+        session_ttl_seconds=3600,
+    )
+    app = DashboardApp(engine, dashboard)
+    try:
+        client = Client(app).session()
+        response = client.post(
+            "/api/discovery",
+            {"country": "US", "provider": "fixture"},
+        )
+        assert response.status == 202
+        job = json_body(response)["job"]
+        assert job["params"]["provider"] == "fixture"
+        # The configured default is used server-side; no explicit path is sent.
+        assert "fixture" not in job["params"]
+    finally:
+        app.close()
+
+
+def test_discovery_fixture_path_without_provider_stays_offline(
+    client, tmp_path, monkeypatch
+):
+    """A fixture path with no provider must not fall back to a live provider.
+
+    Regression: the handler used to copy the configured default (``overpass``)
+    into the job params, turning a fixture request into a network discovery.
+    """
+    fixture = tmp_path / "demo.json"
+    fixture.write_text(
+        json.dumps({"businesses": [{"name": "A", "country": "US"}]}),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider",
+        _recording_get_provider(calls),
+    )
+
+    response = client.post("/api/discovery", {"country": "US", "fixture": str(fixture)})
+
+    assert response.status == 202
+    job = json_body(response)["job"]
+    assert job["params"]["provider"] == "fixture"
+    assert job["params"]["fixture"] == str(fixture)
+    assert _wait(client.app, job["id"]).status is JobStatus.SUCCEEDED
+    # The default (live) provider was never selected.
+    assert calls == ["fixture"]
+
+
+def test_discovery_explicit_fixture_selects_fixture(client, tmp_path, monkeypatch):
+    fixture = tmp_path / "demo.json"
+    fixture.write_text(
+        json.dumps({"businesses": [{"name": "A", "country": "US"}]}),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider",
+        _recording_get_provider(calls),
+    )
+
+    response = client.post(
+        "/api/discovery",
+        {"country": "US", "provider": "FiXtUrE", "fixture": str(fixture)},
+    )
+
+    assert response.status == 202
+    job = json_body(response)["job"]
+    assert job["params"]["provider"] == "fixture"
+    assert job["params"]["fixture"] == str(fixture)
+    assert _wait(client.app, job["id"]).status is JobStatus.SUCCEEDED
+    assert calls == ["fixture"]
+
+
+def test_discovery_omitted_provider_without_fixture_uses_default(client, monkeypatch):
+    """With neither supplied, the background job resolves the configured default."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider",
+        _recording_get_provider(calls),
+    )
+
+    response = client.post("/api/discovery", {"country": "US"})
+
+    assert response.status == 202
+    job = json_body(response)["job"]
+    # Not forced by the API: the job resolves the default provider itself.
+    assert "provider" not in job["params"]
+    assert _wait(client.app, job["id"]).status is JobStatus.SUCCEEDED
+    assert calls == ["overpass"]
+
+
+def test_discovery_explicit_overpass_selects_overpass(client, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider",
+        _recording_get_provider(calls),
+    )
+
+    response = client.post(
+        "/api/discovery", {"country": "US", "provider": "Overpass"}
+    )
+
+    assert response.status == 202
+    job = json_body(response)["job"]
+    assert job["params"]["provider"] == "overpass"
+    assert _wait(client.app, job["id"]).status is JobStatus.SUCCEEDED
+    assert calls == ["overpass"]
+
+
+def test_discovery_bad_fixture_or_provider_queues_nothing(client, monkeypatch):
+    """Validation failures select no provider and queue no job."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider",
+        _recording_get_provider(calls),
+    )
+    before = len(client.app.job_store.list(limit=100))
+
+    missing = client.post(
+        "/api/discovery", {"country": "US", "fixture": "does/not/exist.json"}
+    )
+    unknown = client.post("/api/discovery", {"country": "US", "provider": "bogus"})
+
+    assert missing.status == 400
+    assert unknown.status == 400
+    assert len(client.app.job_store.list(limit=100)) == before
+    assert calls == []
 
 
 def test_invalid_json_body_rejected(client):
