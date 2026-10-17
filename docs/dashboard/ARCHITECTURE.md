@@ -295,9 +295,10 @@ business logic of its own. The flow is deliberately staged:
    recorded in `outreach_send_attempts`; `SKIPPED` records duplicates and
    already-terminal drafts, so re-sending is idempotent. Compliance fails
    closed: unless `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` is a **public**
-   `http(s)` URL *and* `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` is set, the
+   HTTPS** URL *and* `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` is set, the
    unsubscribe link cannot be built and the marketing send is blocked (the old
-   non-functional `mailto:` fallback is gone).
+   non-functional `mailto:` fallback is gone, and plaintext `http:` is rejected
+   because the token is a bearer capability).
 6. **Outcome** — a `SENT` draft can be marked `REPLIED` or `BOUNCED`
    (`/reply`, `/bounce`); both are terminal and immediately suppress the
    recipient address. Terminal statuses (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`)
@@ -411,7 +412,7 @@ The opt-out path adds two engine-side vars:
 
 | Var | Default | Meaning |
 |-----|---------|---------|
-| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` | *(none)* | public `http(s)` base URL the signed link is built on; must not be loopback/`mailto:` |
+| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` | *(none)* | public **HTTPS** base URL the signed link is built on; plaintext `http:`, loopback and `mailto:` are rejected |
 | `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` | *(none)* | HMAC-SHA256 secret for the unsubscribe token; never logged or returned by any endpoint |
 | `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_TOKEN_TTL_DAYS` | `180` | how long a signed opt-out link stays valid |
 
@@ -435,7 +436,13 @@ until then the route returns `503` and marketing sends stay blocked.
   invalid/expired/forged tokens, idempotency, per-recipient scoping, 405/503).
 - **Unit (engine)**: `tests/test_outreach_unsubscribe.py` covers the signed
   token primitive and `service.process_unsubscribe` (suppress, withdraw,
-  cancel, idempotency, reply/bounce cannot restore, config-fails-closed sends).
+  cancel, idempotency, reply/bounce cannot restore, config-fails-closed sends),
+  plus the HTTPS-only public-URL rule (plaintext `http:` rejected, loopback
+  rejected, HTTPS accepted, and a non-HTTPS base blocking the send).
+- **Log hygiene**: `tests/dashboard/test_server.py` drives the real
+  `DashboardHTTPServer` over a socket and asserts the `/unsubscribe/{token}`
+  path is redacted in the request log (`/unsubscribe/<redacted>`) while ordinary
+  paths (`/api/health`) are not.
 - **E2E (dev-only)**: Playwright against a live server + fixture DB (login,
   navigate, view a prospect, run fixture discovery). Gated so the suite still
   runs without browsers installed.

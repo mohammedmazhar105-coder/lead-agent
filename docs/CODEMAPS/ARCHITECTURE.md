@@ -96,8 +96,9 @@ pipeline.
    (suppressing the address). Each send appends a per-recipient **signed,
    expiring** unsubscribe link that carries a keyed digest of the address (never
    the plaintext address) — no PII travels in the URL; a marketing send is blocked
-   unless that link is a functional public `http(s)` URL (a base URL **and** signing
-   secret must both be configured — the old `mailto:` fallback can never pass). The
+   unless that link is a functional public **HTTPS** URL (a base URL **and** signing
+   secret must both be configured — the old `mailto:` fallback and plaintext
+   `http:` can never pass). The
    public `GET /unsubscribe/{token}` (confirmation) / `POST /unsubscribe/{token}`
    (apply) route is the one session-unguarded endpoint — the signed capability
    token is its authority; the handler resolves the address from the bound draft
@@ -141,7 +142,7 @@ pipeline.
 | Target websites | `research/fetcher.py` | Identifying UA, crawl delay, same-host crawl, disk cache, injectable resolver |
 | Optional AI | `opportunities/ai.py` | OpenAI-compatible, disabled unless configured, local/free |
 | Email delivery (outreach) | `app/outreach/providers.py` | Default `fake` (no network); `smtp` only when configured **and** sending enabled + campaign approved. STARTTLS uses a verifying `ssl.create_default_context()` (certificate + hostname checked). Never logs body/credentials. |
-| Public unsubscribe | `app/dashboard/handlers/unsubscribe.py` | Signed `GET/POST /unsubscribe/{token}`; the token carries a keyed address digest (no PII) and resolves the recipient from the bound draft. Requires a public `http(s)` base URL + signing secret, and public hosting/reverse-proxy in front of it (an operator prerequisite). Returns `503` until a secret is configured; never redirects. |
+| Public unsubscribe | `app/dashboard/handlers/unsubscribe.py` | Signed `GET/POST /unsubscribe/{token}`; the token carries a keyed address digest (no PII) and resolves the recipient from the bound draft. Requires a public **HTTPS** base URL + signing secret, and public hosting/reverse-proxy in front of it (an operator prerequisite); the `/unsubscribe/{token}` path is redacted from the access log. Returns `503` until a secret is configured; never redirects. |
 | Browser (dashboard SPA) | `app/dashboard/static/` served by `app/dashboard/server.py` | Same-origin only; strict CSP `default-src 'self'` — no inline scripts/styles/handlers |
 | LAN clients | `app/dashboard/server.py` (`ThreadingHTTPServer`) | Loopback by default; non-loopback requires a password; `0.0.0.0`/`::` refused unless explicitly allowed |
 | Filesystem | `data/` (SQLite), reports/exports, `data/dashboard/jobs.db` | `data/` is user test output — never modify; the dashboard's job DB is additive under `data/dashboard/` |
