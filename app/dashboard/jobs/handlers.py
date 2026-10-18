@@ -17,6 +17,7 @@ from app.dashboard.jobs.runner import JobContext, JobFunc
 from app.database.repository import Repository
 from app.discovery.base import DiscoveryRequest, ingest_discovered
 from app.discovery.registry import get_provider
+from app.discovery.selection import resolve_selection
 from app.logging_utils import get_logger
 from app.opportunities.ai import AiCallBudget
 from app.opportunities.analyze import analyze_business
@@ -46,13 +47,17 @@ def make_discover_handler(settings: Settings, *, wal: bool = True) -> JobFunc:
                 f"unsupported country {country!r} "
                 f"(supported: {', '.join(sorted(supported))})"
             )
-        provider_name = str(params.get("provider", "") or settings.discovery_provider)
-        fixture = str(params.get("fixture", "") or "")
-        local_settings = settings
-        if fixture:
-            local_settings = replace(settings, fixture_file=fixture)
-            if not params.get("provider"):
-                provider_name = "fixture"
+        selection = resolve_selection(
+            provider=str(params.get("provider", "") or ""),
+            fixture=str(params.get("fixture", "") or ""),
+            configured_fixture=settings.fixture_file,
+        )
+        provider_name = selection.provider or settings.discovery_provider
+        local_settings = (
+            replace(settings, fixture_file=selection.fixture)
+            if selection.fixture
+            else settings
+        )
         provider = get_provider(provider_name, local_settings)
         request = DiscoveryRequest(
             country=country,

@@ -19,6 +19,7 @@ from app.database.db import Database
 from app.database.repository import Repository
 from app.discovery.base import DiscoveryRequest, ingest_discovered
 from app.discovery.registry import get_provider, known_providers
+from app.discovery.selection import resolve_selection
 from app.exporters.csv_exporter import export_csv
 from app.exporters.json_exporter import export_json
 from app.exporters.leads import build_lead_rows
@@ -152,11 +153,14 @@ def _cmd_discover(args: argparse.Namespace, settings: Settings) -> int:
             file=sys.stderr,
         )
         return 2
-    provider_name = args.provider or settings.discovery_provider
-    if args.fixture:
-        settings = replace(settings, fixture_file=args.fixture)
-        if not args.provider:
-            provider_name = "fixture"
+    selection = resolve_selection(
+        provider=args.provider,
+        fixture=args.fixture,
+        configured_fixture=settings.fixture_file,
+    )
+    provider_name = selection.provider or settings.discovery_provider
+    if selection.fixture:
+        settings = replace(settings, fixture_file=selection.fixture)
     provider = get_provider(provider_name, settings)
     request = DiscoveryRequest(
         country=args.country,

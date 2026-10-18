@@ -8,6 +8,7 @@ import pytest
 from app.config.settings import Settings
 from app.discovery.base import DiscoveryRequest
 from app.discovery.registry import get_provider, known_providers
+from app.discovery.selection import resolve_selection
 
 
 def test_registry_returns_fixture_provider(tmp_path: Path) -> None:
@@ -236,3 +237,94 @@ def test_ingest_single_location_records_no_metadata_signals(tmp_path) -> None:
     )[0]
     assert repo.signals_for(business.id) == []
     database.close()
+
+
+# --- provider/fixture selection contract -----------------------------------
+
+
+def _write_empty_fixture(path: Path) -> Path:
+    path.write_text(json.dumps({"businesses": []}), encoding="utf-8")
+    return path
+
+
+def test_selection_explicit_fixture_with_valid_path(tmp_path: Path) -> None:
+    fixture = _write_empty_fixture(tmp_path / "f.json")
+    selection = resolve_selection(
+        provider="fixture", fixture=str(fixture), configured_fixture=""
+    )
+    assert selection.provider == "fixture"
+    assert selection.fixture == str(fixture)
+
+
+def test_selection_fixture_path_without_provider_is_offline(tmp_path: Path) -> None:
+    fixture = _write_empty_fixture(tmp_path / "f.json")
+    selection = resolve_selection(
+        provider="", fixture=str(fixture), configured_fixture=""
+    )
+    assert selection.provider == "fixture"
+    assert selection.fixture == str(fixture)
+
+
+def test_selection_omitted_provider_and_fixture_uses_default() -> None:
+    selection = resolve_selection(provider="", fixture="", configured_fixture="")
+    assert selection.provider == ""
+    assert selection.fixture == ""
+
+
+def test_selection_case_and_whitespace_tolerant(tmp_path: Path) -> None:
+    fixture = _write_empty_fixture(tmp_path / "f.json")
+    selection = resolve_selection(
+        provider="  FiXtUrE ", fixture=f"  {fixture}  ", configured_fixture=""
+    )
+    assert selection.provider == "fixture"
+    assert selection.fixture == str(fixture)
+
+
+def test_selection_live_provider_with_fixture_is_rejected(tmp_path: Path) -> None:
+    fixture = _write_empty_fixture(tmp_path / "f.json")
+    with pytest.raises(ValueError, match="fixture"):
+        resolve_selection(
+            provider="overpass", fixture=str(fixture), configured_fixture=""
+        )
+
+
+def test_selection_unknown_provider_is_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown discovery provider"):
+        resolve_selection(provider="bogus", fixture="", configured_fixture="")
+
+
+def test_selection_fixture_without_path_or_config_is_rejected() -> None:
+    with pytest.raises(ValueError, match="fixture file"):
+        resolve_selection(provider="fixture", fixture="", configured_fixture="")
+
+
+def test_selection_fixture_path_not_a_file_is_rejected(tmp_path: Path) -> None:
+    directory = tmp_path / "adir"
+    directory.mkdir()
+    with pytest.raises(ValueError, match="not found"):
+        resolve_selection(provider="", fixture=str(directory), configured_fixture="")
+
+
+def test_selection_configured_fixture_is_validated_and_not_echoed(
+    tmp_path: Path,
+) -> None:
+    fixture = _write_empty_fixture(tmp_path / "configured.json")
+    selection = resolve_selection(
+        provider="fixture", fixture="", configured_fixture=str(fixture)
+    )
+    assert selection.provider == "fixture"
+    # The explicit path stays empty: the job resolves the configured default.
+    assert selection.fixture == ""
+
+
+def test_selection_configured_fixture_missing_is_rejected() -> None:
+    with pytest.raises(ValueError, match="not found"):
+        resolve_selection(
+            provider="fixture", fixture="", configured_fixture="does/not/exist.json"
+        )
+
+
+def test_selection_omitted_provider_without_fixture_uses_default() -> None:
+    selection = resolve_selection(provider=None, fixture=None, configured_fixture=None)
+    assert selection.provider == ""
+    assert selection.fixture == ""

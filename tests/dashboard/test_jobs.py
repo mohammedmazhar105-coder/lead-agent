@@ -230,6 +230,56 @@ def test_discover_job_rejects_unsupported_country(app):
     assert "unsupported country" in finished.error
 
 
+def test_discover_job_rejects_live_provider_with_fixture(app, tmp_path, monkeypatch):
+    """A conflicting provider/fixture pair is rejected at the job layer too.
+
+    This bypasses the dashboard HTTP endpoint (which already rejects it) and
+    submits straight to the runner, proving the shared resolver in the job
+    handler is what enforces the contract.
+    """
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text(
+        json.dumps(
+            {
+                "businesses": [
+                    {
+                        "name": "Alpha",
+                        "country": "US",
+                        "city": "Austin",
+                        "category": "med spa",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    calls: list[str] = []
+
+    def _forbidden_provider(name, settings):
+        calls.append(name)
+        raise AssertionError("provider must not be constructed for a rejected job")
+
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider", _forbidden_provider
+    )
+
+    job = app.runner.submit(
+        "discover",
+        {"country": "US", "provider": "overpass", "fixture": str(fixture), "limit": 10},
+    )
+    finished = _wait(app, job.id)
+
+    assert finished.status is JobStatus.FAILED
+    assert "cannot be combined" in finished.error
+    # The conflict is caught before the provider factory runs: no provider, so
+    # no network request.
+    assert calls == []
+    # Nothing was ingested.
+    with app.open_engine() as repo:
+        assert repo.list_businesses() == []
+
+
 def test_make_handlers_registers_all_types(engine_settings):
     handlers = make_handlers(engine_settings)
     assert set(handlers) == {"discover", "research", "score", "analyze"}

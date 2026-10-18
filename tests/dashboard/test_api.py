@@ -415,6 +415,30 @@ def test_discovery_bad_fixture_or_provider_queues_nothing(client, monkeypatch):
     assert calls == []
 
 
+def test_discovery_live_provider_with_fixture_is_rejected(
+    client, tmp_path, monkeypatch
+):
+    """An explicit live provider plus a fixture path is conflicting input."""
+    fixture = tmp_path / "demo.json"
+    fixture.write_text(json.dumps({"businesses": []}), encoding="utf-8")
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "app.dashboard.jobs.handlers.get_provider",
+        _recording_get_provider(calls),
+    )
+    before = len(client.app.job_store.list(limit=100))
+
+    response = client.post(
+        "/api/discovery",
+        {"country": "US", "provider": "overpass", "fixture": str(fixture)},
+    )
+
+    assert response.status == 400
+    assert "fixture" in json_body(response)["error"]["message"].lower()
+    assert len(client.app.job_store.list(limit=100)) == before
+    assert calls == []
+
+
 def test_invalid_json_body_rejected(client):
     response = client.request(
         "POST",

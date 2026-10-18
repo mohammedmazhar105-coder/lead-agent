@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.dashboard.http import Request, Response
 from app.dashboard.router import Handler
-from app.discovery.registry import known_providers
+from app.discovery.selection import resolve_selection
 from app.exporters.csv_exporter import export_csv
 from app.exporters.json_exporter import export_json
 from app.exporters.leads import build_lead_rows
@@ -80,48 +80,28 @@ def discovery(app: DashboardApp) -> Handler:
         except (TypeError, ValueError):
             return Response.error(400, "limit must be an integer")
 
-        # The provider is either named explicitly or implied by a fixture path.
-        # Never resolve an omitted provider to the configured default here: a
-        # fixture path must stay offline, and otherwise the background job
-        # resolves the configured provider exactly as before.
-        fixture = str(params.get("fixture", "") or "").strip()
-        explicit = str(params.get("provider", "") or "").strip().lower()
-        known = known_providers()
-        if explicit:
-            # Canonicalise case so validation matches the registry lookup and a
-            # bad name fails here instead of in the background job.
-            if explicit not in known:
-                return Response.error(
-                    400,
-                    f"unknown discovery provider {explicit!r} "
-                    f"(known: {', '.join(known)})",
-                )
-            provider_name = explicit
-            params["provider"] = explicit
-        elif fixture:
-            # A fixture path with no provider must not silently fall through to
-            # the configured (possibly live) default provider.
-            provider_name = "fixture"
-            params["provider"] = "fixture"
-        else:
-            # Preserve the established default: with neither supplied, the
-            # background job resolves ``settings.discovery_provider``.
-            provider_name = ""
-
-        # Fixture mode reads a local JSON file and must never silently fall back
-        # to a network provider. It needs an explicit path (or a configured
-        # default), so validate here and return an actionable 400 instead of
-        # queueing a job that only fails later with a cryptic message.
-        if provider_name == "fixture" and not fixture and not settings.fixture_file:
-            return Response.error(
-                400,
-                "fixture provider requires a fixture file path: choose a "
-                "fixture file or configure LEAD_AGENT_FIXTURE_FILE",
+        # Resolve the provider/fixture pair through the shared contract so the
+        # dashboard and CLI behave identically: an explicit fixture provider (or
+        # a fixture path on its own) stays offline; an explicit live provider plus
+        # a fixture path is rejected as conflicting input; and an omitted provider
+        # with no fixture defers to the configured default in the background job.
+        try:
+            selection = resolve_selection(
+                provider=str(params.get("provider", "") or ""),
+                fixture=str(params.get("fixture", "") or ""),
+                configured_fixture=settings.fixture_file,
             )
-        if fixture:
-            params["fixture"] = fixture
-            if not Path(fixture).is_file():
-                return Response.error(400, f"fixture file not found: {fixture}")
+        except ValueError as exc:
+            return Response.error(400, str(exc))
+
+        # Replace whatever the caller sent with the validated resolution so the
+        # job only ever receives canonical, contract-checked params.
+        params.pop("provider", None)
+        params.pop("fixture", None)
+        if selection.provider:
+            params["provider"] = selection.provider
+        if selection.fixture:
+            params["fixture"] = selection.fixture
 
         job = app.runner.submit("discover", params)
         return Response.json({"job": job}, status=202)

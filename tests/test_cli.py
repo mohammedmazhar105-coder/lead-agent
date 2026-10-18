@@ -390,3 +390,111 @@ def test_cmd_analyze_small_flag_uses_small_model(settings, capsys, monkeypatch) 
     monkeypatch.setattr(cli_main, "analyze_business", fake_analyze)
     assert main(["analyze", "--all", "--ai", "--small"], settings=settings) == 0
     assert seen == ["llama3.2:3b"]
+
+
+# --- discovery provider/fixture contract -----------------------------------
+
+
+def _write_named_fixture(path, name: str) -> None:
+    _write_fixture(
+        path,
+        [{"name": name, "city": "Austin", "country": "US", "category": "spa"}],
+    )
+
+
+def test_cli_discover_fixture_flag_selects_fixture(settings, tmp_path, capsys) -> None:
+    # The flagged path differs from the configured default, proving it wins.
+    _write_named_fixture(tmp_path / "fixture.json", "Configured Spa")
+    flagged = tmp_path / "flagged.json"
+    _write_named_fixture(flagged, "Flagged Spa")
+
+    code = main(
+        ["discover", "--country", "US", "--fixture", str(flagged)], settings=settings
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "provider=fixture" in out
+    assert "discovered=1" in out
+    assert {b.name for b in _open_repo(settings).list_businesses()} == {"Flagged Spa"}
+
+
+def test_cli_discover_fixture_flag_without_provider_stays_offline(
+    settings, tmp_path, capsys
+) -> None:
+    flagged = tmp_path / "flagged.json"
+    _write_named_fixture(flagged, "Offline Spa")
+    code = main(
+        ["discover", "--country", "US", "--fixture", str(flagged)], settings=settings
+    )
+    assert code == 0
+    assert "provider=fixture" in capsys.readouterr().out
+
+
+def test_cli_discover_missing_fixture_file_fails_before_work(
+    settings, tmp_path, capsys
+) -> None:
+    assert _open_repo(settings).list_businesses() == []
+    code = main(
+        ["discover", "--country", "US", "--fixture", "does/not/exist.json"],
+        settings=settings,
+    )
+    assert code == 1
+    assert "not found" in capsys.readouterr().err.lower()
+    # Nothing was discovered or ingested.
+    assert _open_repo(settings).list_businesses() == []
+
+
+def test_cli_discover_fixture_without_path_or_config_fails(settings, capsys) -> None:
+    from dataclasses import replace
+
+    no_fixture = replace(settings, fixture_file="")
+    code = main(
+        ["discover", "--country", "US", "--provider", "fixture"], settings=no_fixture
+    )
+    assert code == 1
+    err = capsys.readouterr().err.lower()
+    assert "fixture" in err
+    assert "path" in err
+
+
+def test_cli_discover_live_provider_with_fixture_is_rejected(
+    settings, tmp_path, capsys
+) -> None:
+    flagged = tmp_path / "flagged.json"
+    _write_named_fixture(flagged, "Ignored Spa")
+    code = main(
+        [
+            "discover",
+            "--country",
+            "US",
+            "--provider",
+            "overpass",
+            "--fixture",
+            str(flagged),
+        ],
+        settings=settings,
+    )
+    assert code == 1
+    assert "fixture" in capsys.readouterr().err.lower()
+
+
+def test_cli_discover_omitted_provider_uses_configured_default(
+    settings, tmp_path, capsys
+) -> None:
+    from dataclasses import replace
+
+    _write_named_fixture(tmp_path / "fixture.json", "Default Spa")
+    default_fixture = replace(settings, discovery_provider="fixture")
+    code = main(["discover", "--country", "US"], settings=default_fixture)
+    assert code == 0
+    assert "provider=fixture" in capsys.readouterr().out
+
+
+def test_cli_discover_unknown_provider_fails_before_work(
+    settings, tmp_path, capsys
+) -> None:
+    assert _open_repo(settings).list_businesses() == []
+    code = main(["discover", "--country", "US", "--provider", "bogus"], settings=settings)
+    assert code == 1
+    assert "unknown discovery provider" in capsys.readouterr().err
+    assert _open_repo(settings).list_businesses() == []
