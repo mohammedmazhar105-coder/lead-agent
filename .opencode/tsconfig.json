@@ -20,8 +20,10 @@
     "types": ["node"]
   },
   "include": [
+    "lib/**/*.ts",
     "plugins/**/*.ts",
     "tools/**/*.ts",
+    "tests/**/*.ts",
     "index.ts"
   ],
   "exclude": [

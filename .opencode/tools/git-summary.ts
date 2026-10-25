@@ -4,8 +4,8 @@
  * Returns branch/status/log/diff details for the active repository.
  */
 
-import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool"
 import { execFileSync } from "child_process"
+import type { ToolDefinition } from "../lib/opencode-v2.ts"
 
 // Conservative subset of git's allowed ref-name characters. Rejects shell
 // metacharacters and option-like leading `-` so a model-supplied baseBranch
@@ -24,52 +24,68 @@ function isSafeDepth(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 1000
 }
 
-const gitSummaryTool: ToolDefinition = tool({
-  description:
-    "Generate git summary with branch, status, recent commits, and optional diff stats.",
-  args: {
-    depth: tool.schema
-      .number()
-      .optional()
-      .describe("Number of recent commits to include (default: 5)"),
-    includeDiff: tool.schema
-      .boolean()
-      .optional()
-      .describe("Include diff stats against base branch (default: true)"),
-    baseBranch: tool.schema
-      .string()
-      .optional()
-      .describe("Base branch for diff comparison (default: main)"),
-  },
-  async execute(args, context) {
-    const cwd = context.worktree || context.directory
-    const depth = isSafeDepth(args.depth) ? args.depth : 5
-    const includeDiff = args.includeDiff ?? true
-    const baseBranch = args.baseBranch ?? "main"
+export interface GitSummaryInput {
+  depth?: number
+  includeDiff?: boolean
+  baseBranch?: string
+}
 
-    const result: Record<string, string> = {
-      branch: runArgs(["branch", "--show-current"], cwd) || "unknown",
-      status: runArgs(["status", "--short"], cwd) || "clean",
-      log: runArgs(["log", "--oneline", `-${depth}`], cwd) || "no commits found",
-    }
+export function createGitSummaryTool(root: string): ToolDefinition<GitSummaryInput> {
+  return {
+    name: "git-summary",
+    description:
+      "Generate git summary with branch, status, recent commits, and optional diff stats.",
+    input: {
+      type: "object",
+      properties: {
+        depth: {
+          type: "number",
+          description: "Number of recent commits to include (default: 5)",
+        },
+        includeDiff: {
+          type: "boolean",
+          description: "Include diff stats against base branch (default: true)",
+        },
+        baseBranch: {
+          type: "string",
+          description: "Base branch for diff comparison (default: main)",
+        },
+      },
+      additionalProperties: false,
+    },
+    options: { codemode: true },
+    async execute(input) {
+      const cwd = root
+      const depth = isSafeDepth(input.depth) ? input.depth : 5
+      const includeDiff = input.includeDiff ?? true
+      const baseBranch = input.baseBranch ?? "main"
 
-    if (includeDiff) {
-      result.stagedDiff = runArgs(["diff", "--cached", "--stat"], cwd) || ""
-      result.branchDiff = isSafeRef(baseBranch)
-        ? runArgs(["diff", `${baseBranch}...HEAD`, "--stat"], cwd) ||
-          `unable to diff against ${baseBranch}`
-        : `unable to diff against ${baseBranch} (invalid ref)`
-    }
+      const result: Record<string, string> = {
+        branch: runArgs(["branch", "--show-current"], cwd) || "unknown",
+        status: runArgs(["status", "--short"], cwd) || "clean",
+        log: runArgs(["log", "--oneline", `-${depth}`], cwd) || "no commits found",
+      }
 
-    return JSON.stringify(result)
-  },
-})
+      if (includeDiff) {
+        result.stagedDiff = runArgs(["diff", "--cached", "--stat"], cwd) || ""
+        result.branchDiff = isSafeRef(baseBranch)
+          ? runArgs(["diff", `${baseBranch}...HEAD`, "--stat"], cwd) ||
+            `unable to diff against ${baseBranch}`
+          : `unable to diff against ${baseBranch} (invalid ref)`
+      }
 
-export default gitSummaryTool
+      return { content: JSON.stringify(result) }
+    },
+  }
+}
 
 function runArgs(args: string[], cwd: string): string {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+    return execFileSync("git", args, {
+      cwd,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim()
   } catch {
     return ""
   }

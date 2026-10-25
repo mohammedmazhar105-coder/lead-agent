@@ -34,7 +34,10 @@
  * @packageDocumentation
  */
 
-// Export the main plugin
-// opencode's legacy plugin loader iterates every module export and throws if
-// any is not a plugin function, so only the plugin function may be exported.
-export { default } from "./plugins/index.ts"
+// Export the main plugin.
+//
+// OpenCode V2 expects the module's default export to be a plugin *definition*
+// object (`{ id, setup }`). The loader rejects anything else, and it rejects
+// modules with additional named exports that are not valid plugins, so this
+// file re-exports the single plugin entrypoint and nothing else.
+export { default } from "./plugins/ecc-hooks.ts"

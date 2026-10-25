@@ -112,8 +112,8 @@
       "tools": {
         "read": true,
         "bash": true,
-        "write": true,
-        "edit": true
+        "write": false,
+        "edit": false
       }
     },
     "tdd-guide": {
