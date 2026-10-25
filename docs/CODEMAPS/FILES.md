@@ -47,14 +47,14 @@ app/
 │   │   ├── model.py         # Job, JobStatus
 │   │   ├── store.py         # JobStore (SQLite data/dashboard/jobs.db)
 │   │   ├── runner.py        # JobRunner, JobContext, JobFunc
-│   │   └── handlers.py      # make_handlers (discover/research/score/analyze)
+│   │   └── handlers.py      # make_handlers (discover/research/score/analyze/contacts)
 │   ├── handlers/
 │   │   ├── __init__.py      # register_routes
 │   │   ├── auth.py          # /api/auth/session|login|logout
 │   │   ├── data.py          # /api/health|overview|businesses|config|ai/status|providers
 │   │   ├── jobs.py          # /api/jobs, /api/jobs/{id}, /api/jobs/{id}/cancel
-│   │   ├── actions.py       # /api/discovery|research|score|analyze, /api/export
-│   │   ├── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/permissions/config)
+│   │   ├── actions.py       # /api/discovery|research|score|analyze|contacts, /api/export
+│   │   ├── outreach.py      # /api/outreach/* (campaigns/drafts/suppression/permissions/config + sales-drafts)
 │   │   └── unsubscribe.py   # public GET/POST /unsubscribe/{token} (signed-token opt-out)
 │   └── static/
 │       ├── index.html       # SPA shell, 7-item sidebar (external script/link only)
@@ -73,7 +73,7 @@ app/
 │       └── signal_rules.json    # Regex extraction rules
 ├── database/
 │   ├── __init__.py
-│   ├── schema.py            # SCHEMA_SQL (7 core tables + 6 outreach tables + indexes; SCHEMA_VERSION=3)
+│   ├── schema.py            # SCHEMA_SQL (9 engine tables + 6 outreach tables + indexes; SCHEMA_VERSION=5)
 │   ├── db.py                # Database (connect, foreign_keys, initialize, schema_version ledger)
 │   ├── dedup.py             # Normalizers + match_keys + find_existing_id
 │   └── repository.py        # Repository (parameterized SQL), row mappers
@@ -99,7 +99,7 @@ app/
 │   ├── __init__.py
 │   ├── rules.py             # AnalysisContext, analyze_rules()
 │   ├── analyze.py           # build_context(), analyze_business()
-│   ├── ai.py                # AIAnalyzer (optional, off by default)
+│   ├── ai.py                # shared AI transport fetch_ai_json + AIAnalyzer (optional, off by default)
 │   ├── grounding.py         # validate_claims() — evidence enforcement
 │   └── packages.py          # select_package(), PackageChoice
 ├── exporters/
@@ -107,7 +107,16 @@ app/
 │   ├── leads.py             # build_lead_rows(), ROW_COLUMNS
 │   ├── csv_exporter.py      # export_csv()
 │   └── json_exporter.py     # export_json()
-└── outreach/                # Draft-first email outreach (opt-in, dashboard-facing)
+├── contacts/                # Public-source decision-maker discovery (opt-in external provider)
+│   ├── __init__.py
+│   ├── base.py              # ContactDiscoveryResult + ContactProvider protocol
+│   ├── registry.py          # KNOWN_CONTACT_PROVIDERS (website, hunter), get_provider
+│   ├── website.py           # WebsiteContactProvider — reuses research fetcher (SSRF/robots unchanged)
+│   ├── hunter.py            # HunterProvider (opt-in, key-gated; suggestions INFERRED only)
+│   ├── extract.py           # deterministic extraction; VERIFIED = observed publication only
+│   ├── roles.py             # role tiers, effective_tier, rank_contacts
+│   └── service.py           # discover_contacts() + freshness + summarize_contacts()
+├── outreach/                # Draft-first email outreach (opt-in, dashboard-facing)
     ├── __init__.py
     ├── models.py            # enums + dataclasses (Campaign, Draft, assessment...)
     ├── eligibility.py       # find_weaknesses(), assess_prospect(), summarize()
@@ -116,8 +125,15 @@ app/
     ├── tokens.py            # sign/parse unsubscribe tokens + keyed email digest (HMAC-SHA256, no PII in URL)
     ├── permissions.py       # permission-evidence validation (consent, fails closed)
     ├── providers.py         # Fake/SmtpEmailProvider, build_provider()
-    ├── store.py             # OutreachStore (parameterized outreach_* SQL)
+    ├── store.py             # OutreachStore (parameterized outreach_* SQL; analysis_json; approval binding)
     └── service.py           # assess/campaigns/drafting/review/lifecycle/send + process_unsubscribe()
+└── sales/                   # Grounded, psychology-aware sales engine (persists via outreach gates)
+    ├── __init__.py
+    ├── strategy.py          # SalesBrief: OBSERVED/INFERRED/UNKNOWN claims + EvidenceRef + recipient semantics
+    ├── principles.py        # PRINCIPLES catalog (guarded scarcity/social_proof), select_principles()
+    ├── analysis.py          # SalesAnalysis + validate_analysis (closed schema, real evidence keys)
+    ├── drafter.py           # SalesDrafter + validate_sales_draft (banned phrases/word budget/URL allowlist)
+    └── service.py           # build_brief_for_business(), generate_sales_drafts() via OutreachStore
 ```
 
 ## tests/
@@ -143,12 +159,24 @@ tests/
 ├── test_research.py
 ├── test_scoring.py
 ├── test_scoring_reachability.py
+├── test_cli_contacts.py           # CLI contacts command (targets/force/failure reporting)
+├── test_cli_evidence.py           # CLI evidence command (signals + per-fact contributions)
+├── test_cli_sales.py              # CLI sales command (dry brief + template draft, --ai gating)
+├── test_contacts.py               # extract/roles contract tests (evidence semantics, tiers)
+├── test_contacts_service.py       # discover_contacts (freshness/force/providers/runs)
+├── test_contacts_providers.py     # website (via fake fetcher) + hunter (key-gated, INFERRED only)
+├── test_opportunities_ai_validation.py  # shared AI transport (fetch_ai_json/budget/cache/local rules)
+├── test_outreach_contacts.py      # contact prefill (VERIFIED-only) + INVALID refusal + approval invalidation
+├── test_sales.py                  # brief/principles/analysis/drafter/service (grounding + honesty gates)
+├── test_sales_migration.py        # v4→v5 additive outreach_drafts rebuild (analysis_json marker)
 ├── dashboard/                   # dashboard unit + HTTP integration tests
 │   ├── conftest.py
 │   ├── test_api.py  test_config.py  test_http.py  test_jobs.py
 │   ├── test_json_utils.py  test_main.py  test_router.py  test_security.py
 │   ├── test_server.py  test_services.py  test_static.py
+│   ├── test_contacts_api.py       # /api/contacts + /api/businesses/{id}/contacts (job submission, CSRF)
 │   ├── test_outreach_api.py     # outreach API integration tests
+│   ├── test_sales_api.py        # POST sales-drafts endpoint (grounded drafts, never sends)
 │   ├── test_outreach_permissions_api.py  # permission endpoints + CSRF tests
 │   └── test_outreach_unsubscribe_api.py  # public /unsubscribe/{token} endpoint tests
 └── e2e/                         # Playwright browser tests
@@ -165,7 +193,12 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 |------|----------------|
 | `app/research/fetcher.py` | SSRF protections + robots.txt — security-critical |
 | `app/opportunities/grounding.py` | Enforces evidence grounding; no invented facts |
-| `app/opportunities/ai.py` | Optional AI boundary; capped at `INFERRED` |
+| `app/opportunities/ai.py` | Optional AI boundary; shared `fetch_ai_json` transport (local-only, budget, cache); capped at `INFERRED` |
+| `app/sales/drafter.py` | Sales-draft honesty checks (banned phrases, word budget, URL allowlist, UNKNOWN-as-fact) — do not weaken |
+| `app/sales/analysis.py` | Closed-schema AI analysis validation (no fabricated evidence keys/principles) — grounding-critical |
+| `app/contacts/extract.py` | Contact evidence semantics: `VERIFIED` only for observed publication; opt-in patterns stay `INFERRED` |
+| `app/contacts/website.py` | Reuses `research/fetcher.py` — the SSRF/robots path is shared, not duplicated |
+| `app/outreach/store.py` | Approval binding: a recipient change invalidates approval on non-terminal drafts only (never replays a send) |
 | `app/database/repository.py` | All SQL is parameterized here |
 | `app/database/schema.py` | Single source of truth for the DB schema |
 | `app/dashboard/security.py` | Sessions, CSRF and bind guard — dashboard auth-critical |

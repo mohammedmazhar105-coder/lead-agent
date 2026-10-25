@@ -32,6 +32,10 @@ _GOOD_EVIDENCE = "Signed marketing consent form dated 2026-05-01"
 _GOOD_SOURCE = "consent_form"
 _GOOD_BY = "operator:alex"
 _AFTER_DUE = "2026-10-25T12:00:00+00:00"
+# Schedule the follow-up from a fixed instant so its due date (delay_days after
+# this) is deterministic and always precedes _AFTER_DUE. Using the real clock
+# made this test lapse once wall-clock time drifted past the constant.
+_SCHEDULED_AT = "2026-10-20T12:00:00+00:00"
 
 
 def _seed(
@@ -266,8 +270,13 @@ def test_followup_send_requires_permission():
     service.send_campaign(store, _settings(), campaign.id, provider=FakeEmailProvider())
 
     # Schedule + approve the follow-up, then withdraw permission before sending.
-    followup = service.schedule_followup(store, repository, _settings(), parent.id)
+    followup = service.schedule_followup(
+        store, repository, _settings(), parent.id, now=_SCHEDULED_AT
+    )
     assert followup is not None and followup.id is not None
+    # Guard the coupling: the follow-up must actually be due at _AFTER_DUE,
+    # otherwise the send gate skips it and the block under test never runs.
+    assert followup.due_at < _AFTER_DUE
     service.approve_draft(store, _settings(), followup.id)
     service.withdraw_permission(store, email="owner@acme.example")
 

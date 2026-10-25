@@ -14,11 +14,13 @@ from app.config.defaults import load_outreach
 from app.dashboard.http import Request, Response
 from app.dashboard.json_utils import to_jsonable
 from app.dashboard.router import Handler
+from app.opportunities.ai import AiCallBudget
 from app.outreach import service
 from app.outreach.compliance import is_valid_email
 from app.outreach.followups import followup_settings
 from app.outreach.models import CampaignStatus, Draft
 from app.outreach.store import OutreachStore
+from app.sales import service as sales_service
 
 if TYPE_CHECKING:
     from app.dashboard.app import DashboardApp
@@ -250,6 +252,52 @@ def generate_drafts(app: DashboardApp) -> Handler:
     return handler
 
 
+def generate_sales_drafts(app: DashboardApp) -> Handler:
+    """Generate grounded sales-engine drafts (evidence + psychology) for a campaign.
+
+    Separate from the plain ``generate_drafts`` endpoint: this runs the
+    ``app.sales`` path, which builds an evidence-grounded brief, selects
+    psychology principles conservatively and records the analysis with the draft.
+    It never sends anything.
+    """
+    def handler(request: Request) -> Response:
+        campaign_id = _path_id(request)
+        if campaign_id < 0:
+            return Response.error(400, "invalid campaign id")
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        business_ids = _int_ids(payload.get("business_ids"))
+        if not business_ids:
+            return Response.error(400, "business_ids must be a non-empty list")
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            if store.get_campaign(campaign_id) is None:
+                return Response.error(404, "campaign not found")
+            try:
+                results = sales_service.generate_sales_drafts(
+                    store,
+                    repository,
+                    app.engine_settings,
+                    campaign_id,
+                    business_ids,
+                    budget=AiCallBudget(app.engine_settings.ai_max_calls),
+                )
+            except ValueError as exc:
+                return Response.error(409, str(exc))
+            out = [
+                _draft_payload(
+                    app.engine_settings,
+                    r.draft,
+                    business_name=_business_name(repository, r.draft.business_id),
+                )
+                for r in results
+            ]
+        return Response.json({"drafts": out})
+
+    return handler
+
+
 def draft_detail(app: DashboardApp) -> Handler:
     def handler(request: Request) -> Response:
         draft_id = _path_id(request)
@@ -283,7 +331,9 @@ def set_recipient(app: DashboardApp) -> Handler:
         with app.open_engine() as repository:
             store = OutreachStore(repository.db)
             try:
-                draft = service.import_recipient(store, draft_id, email, source=source)
+                draft = service.import_recipient(
+                    store, draft_id, email, source=source, repository=repository
+                )
             except ValueError as exc:
                 return Response.error(400, str(exc))
             except LookupError:
@@ -720,6 +770,10 @@ def register(router: Router, app: DashboardApp) -> None:
     router.post(
         "/api/outreach/campaigns/{id}/drafts",
         app.guard(generate_drafts(app), csrf=True),
+    )
+    router.post(
+        "/api/outreach/campaigns/{id}/sales-drafts",
+        app.guard(generate_sales_drafts(app), csrf=True),
     )
     router.post(
         "/api/outreach/campaigns/{id}/send",

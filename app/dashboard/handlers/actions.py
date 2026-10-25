@@ -173,6 +173,49 @@ def analyze_one(app: DashboardApp) -> Handler:
     return handler
 
 
+def contacts_bulk(app: DashboardApp) -> Handler:
+    """Batch contact discovery (scope=all or explicit ids) with progress."""
+
+    def handler(request: Request) -> Response:
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        params = _selection(payload)
+        if isinstance(params, Response):
+            return params
+        params["force"] = bool(payload.get("force", False))
+        job = app.runner.submit("contacts", params)
+        return Response.json({"job": job}, status=202)
+
+    return handler
+
+
+def contacts_one(app: DashboardApp) -> Handler:
+    """Manual recheck for one prospect (runs through the job system)."""
+
+    def handler(request: Request) -> Response:
+        try:
+            business_id = int(request.param("id"))
+        except ValueError:
+            return Response.error(400, "invalid business id")
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        with app.open_engine() as repository:
+            if repository.get_business(business_id) is None:
+                return Response.error(404, "business not found")
+        # A manual recheck is explicit: it forces a fresh search unless the
+        # caller deliberately opts out of forcing.
+        force = bool(payload.get("force", True))
+        job = app.runner.submit(
+            "contacts",
+            {"scope": "ids", "business_ids": [business_id], "force": force},
+        )
+        return Response.json({"job": job}, status=202)
+
+    return handler
+
+
 def export_leads(app: DashboardApp) -> Handler:
     def handler(request: Request) -> Response:
         fmt = request.query_one("format", "csv").strip().lower()
@@ -217,6 +260,10 @@ def register(router: Router, app: DashboardApp) -> None:
     )
     router.post(
         "/api/businesses/{id}/analyze", app.guard(analyze_one(app), csrf=True)
+    )
+    router.post("/api/contacts", app.guard(contacts_bulk(app), csrf=True))
+    router.post(
+        "/api/businesses/{id}/contacts", app.guard(contacts_one(app), csrf=True)
     )
     router.get("/api/export", app.guard(export_leads(app)))
 

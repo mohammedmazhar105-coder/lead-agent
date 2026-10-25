@@ -282,4 +282,4 @@ def test_discover_job_rejects_live_provider_with_fixture(app, tmp_path, monkeypa
 
 def test_make_handlers_registers_all_types(engine_settings):
     handlers = make_handlers(engine_settings)
-    assert set(handlers) == {"discover", "research", "score", "analyze"}
+    assert set(handlers) == {"discover", "research", "score", "analyze", "contacts"}

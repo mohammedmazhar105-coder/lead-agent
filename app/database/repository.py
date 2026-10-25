@@ -26,6 +26,9 @@ from app.models import (
     Business,
     Classification,
     Confidence,
+    Contact,
+    ContactDiscoveryRun,
+    EmailStatus,
     LeadScore,
     Location,
     Opportunity,
@@ -39,6 +42,17 @@ from app.models import (
 
 def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+# Merge order for stored email status: stronger evidence wins, and an
+# authoritative INVALID always overrides a weaker observation (a known-bad
+# address must never be masked by a later unconfirmed one).
+_EMAIL_STATUS_RANK = {
+    EmailStatus.UNKNOWN: 0,
+    EmailStatus.INFERRED: 1,
+    EmailStatus.VERIFIED: 2,
+    EmailStatus.INVALID: 3,
+}
 
 
 class Repository:
@@ -495,6 +509,228 @@ class Repository:
         ).fetchall()
         return [_row_to_research_outcome(row) for row in rows]
 
+    # --- contacts ---------------------------------------------------------
+
+    def upsert_contact(self, contact: Contact) -> tuple[Contact, bool]:
+        """Insert or refresh one contact without losing stronger evidence.
+
+        Identity dedup (per business): an exact (name, email) match updates
+        in place; a named person who previously had no address inherits it;
+        the same normalized email under a different name row merges into the
+        existing row. Stored status/confidence only ever strengthen, using
+        ``UNKNOWN < INFERRED < VERIFIED`` with an authoritative ``INVALID``
+        winning over everything, so a known-bad address is never masked by a
+        later weaker observation. Returns ``(contact, inserted)``.
+        """
+        name_norm = normalize_name(contact.full_name)
+        email_norm = contact.email_norm or contact.email.strip().lower()
+        now = utc_now()
+        existing_id = self._find_contact_id(contact.business_id, name_norm, email_norm)
+        if existing_id is None:
+            cursor = self.connection.execute(
+                """
+                INSERT INTO contacts (
+                    business_id, full_name, name_norm, title, role_tier,
+                    company_affiliation, email, email_norm, email_status,
+                    confidence, provider, source_url, evidence, checked_at,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    contact.business_id,
+                    contact.full_name,
+                    name_norm,
+                    contact.title,
+                    contact.role_tier,
+                    contact.company_affiliation,
+                    contact.email,
+                    email_norm,
+                    str(contact.email_status),
+                    str(contact.confidence),
+                    contact.provider,
+                    contact.source_url,
+                    contact.evidence,
+                    contact.checked_at or now,
+                    now,
+                    now,
+                ),
+            )
+            self.connection.commit()
+            assert cursor.lastrowid is not None
+            created = self.get_contact(int(cursor.lastrowid))
+            assert created is not None
+            return created, True
+
+        stored = self.get_contact(existing_id)
+        assert stored is not None
+        # Identity policy: the first non-empty name wins; identity details
+        # (title/tier/affiliation) only come from a new row that itself
+        # names the person, so a generic fallback row matched by email can
+        # never blank out a named decision-maker.
+        full_name = stored.full_name or contact.full_name
+        named_new = bool(contact.full_name)
+        title = (contact.title or stored.title) if named_new else stored.title
+        role_tier = contact.role_tier if named_new else stored.role_tier
+        affiliation = (
+            contact.company_affiliation or stored.company_affiliation
+            if named_new
+            else stored.company_affiliation
+        )
+        improves = _EMAIL_STATUS_RANK[contact.email_status] >= _EMAIL_STATUS_RANK[
+            stored.email_status
+        ]
+        if improves:
+            self.connection.execute(
+                """
+                UPDATE contacts SET
+                    full_name = ?, name_norm = ?, title = ?, role_tier = ?,
+                    company_affiliation = ?, email = ?, email_norm = ?,
+                    email_status = ?, confidence = ?, provider = ?,
+                    source_url = ?, evidence = ?, checked_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    full_name,
+                    normalize_name(full_name),
+                    title,
+                    role_tier,
+                    affiliation,
+                    contact.email,
+                    email_norm,
+                    str(contact.email_status),
+                    str(contact.confidence),
+                    contact.provider,
+                    contact.source_url,
+                    contact.evidence,
+                    contact.checked_at or now,
+                    now,
+                    existing_id,
+                ),
+            )
+        else:
+            # Keep the stronger email/evidence; still record that we checked
+            # again and refresh identity details from a named observation.
+            self.connection.execute(
+                """
+                UPDATE contacts SET
+                    title = ?, role_tier = ?, company_affiliation = ?,
+                    checked_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    title,
+                    role_tier,
+                    affiliation,
+                    contact.checked_at or now,
+                    now,
+                    existing_id,
+                ),
+            )
+        self.connection.commit()
+        refreshed = self.get_contact(existing_id)
+        assert refreshed is not None
+        return refreshed, False
+
+    def _find_contact_id(
+        self, business_id: int, name_norm: str, email_norm: str
+    ) -> int | None:
+        """Locate the existing row for this identity, if any."""
+        if name_norm and email_norm:
+            row = self.connection.execute(
+                """
+                SELECT id FROM contacts
+                WHERE business_id = ? AND name_norm = ? AND email_norm = ?
+                """,
+                (business_id, name_norm, email_norm),
+            ).fetchone()
+            if row:
+                return int(row["id"])
+        if email_norm:
+            # Same mailbox under any name (e.g. first seen as a generic
+            # contact, later attributed to a person).
+            row = self.connection.execute(
+                "SELECT id FROM contacts WHERE business_id = ? AND email_norm = ?",
+                (business_id, email_norm),
+            ).fetchone()
+            if row:
+                return int(row["id"])
+        if name_norm:
+            # A person previously stored without any address inherits it.
+            row = self.connection.execute(
+                """
+                SELECT id FROM contacts
+                WHERE business_id = ? AND name_norm = ? AND email_norm = ''
+                """,
+                (business_id, name_norm),
+            ).fetchone()
+            if row:
+                return int(row["id"])
+        return None
+
+    def get_contact(self, contact_id: int) -> Contact | None:
+        row = self.connection.execute(
+            "SELECT * FROM contacts WHERE id = ?", (contact_id,)
+        ).fetchone()
+        return _row_to_contact(row) if row else None
+
+    def contacts_for(self, business_id: int) -> list[Contact]:
+        rows = self.connection.execute(
+            "SELECT * FROM contacts WHERE business_id = ? ORDER BY role_tier, id",
+            (business_id,),
+        ).fetchall()
+        return [_row_to_contact(row) for row in rows]
+
+    def contact_for_email(self, email_norm: str) -> Contact | None:
+        """Find a stored contact by normalized address (any business)."""
+        row = self.connection.execute(
+            "SELECT * FROM contacts WHERE email_norm = ? ORDER BY id LIMIT 1",
+            (email_norm.strip().lower(),),
+        ).fetchone()
+        return _row_to_contact(row) if row else None
+
+    def record_contact_run(
+        self, run: ContactDiscoveryRun
+    ) -> ContactDiscoveryRun:
+        """Persist one discovery attempt (including empty ones)."""
+        checked_at = run.checked_at or utc_now()
+        cursor = self.connection.execute(
+            """
+            INSERT INTO contact_discoveries (
+                business_id, provider, reason, contacts_found,
+                emails_found, checked_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run.business_id,
+                run.provider,
+                run.reason,
+                run.contacts_found,
+                run.emails_found,
+                checked_at,
+            ),
+        )
+        self.connection.commit()
+        assert cursor.lastrowid is not None
+        return ContactDiscoveryRun(
+            id=int(cursor.lastrowid),
+            business_id=run.business_id,
+            provider=run.provider,
+            reason=run.reason,
+            contacts_found=run.contacts_found,
+            emails_found=run.emails_found,
+            checked_at=checked_at,
+        )
+
+    def latest_contact_run(self, business_id: int) -> ContactDiscoveryRun | None:
+        row = self.connection.execute(
+            """
+            SELECT * FROM contact_discoveries
+            WHERE business_id = ? ORDER BY id DESC LIMIT 1
+            """,
+            (business_id,),
+        ).fetchone()
+        return _row_to_contact_run(row) if row else None
+
 
 # --- row helpers ---------------------------------------------------------
 
@@ -600,6 +836,39 @@ def _row_to_research_outcome(row: sqlite3.Row) -> ResearchOutcome:
         signals_added=int(row["signals_added"]),
         reason=row["reason"],
         created_at=row["created_at"],
+    )
+
+
+def _row_to_contact(row: sqlite3.Row) -> Contact:
+    return Contact(
+        id=int(row["id"]),
+        business_id=int(row["business_id"]),
+        full_name=row["full_name"],
+        title=row["title"],
+        role_tier=int(row["role_tier"]),
+        company_affiliation=row["company_affiliation"],
+        email=row["email"],
+        email_norm=row["email_norm"],
+        email_status=EmailStatus(row["email_status"]),
+        confidence=Confidence(row["confidence"]),
+        provider=row["provider"],
+        source_url=row["source_url"],
+        evidence=row["evidence"],
+        checked_at=row["checked_at"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _row_to_contact_run(row: sqlite3.Row) -> ContactDiscoveryRun:
+    return ContactDiscoveryRun(
+        id=int(row["id"]),
+        business_id=int(row["business_id"]),
+        provider=row["provider"],
+        reason=row["reason"],
+        contacts_found=int(row["contacts_found"]),
+        emails_found=int(row["emails_found"]),
+        checked_at=row["checked_at"],
     )
 
 

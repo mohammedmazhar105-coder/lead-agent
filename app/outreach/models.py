@@ -7,7 +7,7 @@ validator flagged. Nothing here is a fact unless it carries evidence.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from app.models import Confidence
@@ -137,6 +137,11 @@ class Draft:
     evidence: tuple[Weakness, ...] = ()
     validation: tuple[str, ...] = ()
     ungrounded_claims: tuple[str, ...] = ()
+    # Grounded sales strategy/analysis metadata (evidence refs, observed vs
+    # inferred states, selected psychology principles and their rationale). An
+    # opaque, additive JSON blob; empty for drafts produced by the plain
+    # outreach pipeline, so nothing about existing behavior changes.
+    analysis: dict[str, object] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
     approved_at: str = ""

@@ -16,8 +16,9 @@ from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 from app.config.defaults import load_outreach
 from app.config.settings import Settings
+from app.contacts.roles import rank_contacts
 from app.database.repository import Repository, utc_now
-from app.models import Business
+from app.models import Business, EmailStatus
 from app.opportunities.analyze import build_context
 from app.outreach.compliance import (
     append_footer,
@@ -231,6 +232,30 @@ def _draft_content(
     return render_template_draft(business, assessment, campaign)
 
 
+def _discovered_recipient(
+    repository: Repository, business: Business
+) -> tuple[str, str]:
+    """Best contact-discovered recipient for ``business`` (or none).
+
+    Uses the shared contact ranking (role relevance, local/domain match,
+    email confidence). Only VERIFIED addresses - observed published on a
+    named source - are ever auto-filled; INFERRED addresses must be set by
+    the operator explicitly, and UNKNOWN (no address) / INVALID addresses
+    never become send-ready. Returns ``(email, recipient_source)``.
+    """
+    contacts = repository.contacts_for(business.id or 0)
+    ranked = rank_contacts(
+        contacts, business_domain=business.domain or business.website
+    )
+    for contact in ranked:
+        if (
+            contact.email_status is EmailStatus.VERIFIED
+            and is_valid_email(contact.email)
+        ):
+            return contact.email, "contact_discovery"
+    return "", ""
+
+
 def generate_drafts(
     store: OutreachStore,
     repository: Repository,
@@ -270,11 +295,18 @@ def generate_drafts(
             config=config,
         )
         email = recipient_map.get(business_id, "")
+        source = "manual" if email.strip() else ""
+        if not email.strip():
+            # Pre-fill from contact discovery. Only VERIFIED addresses are
+            # ever auto-used; INFERRED requires the operator to set the
+            # recipient explicitly (review before use), and UNKNOWN/INVALID
+            # addresses are never used at all.
+            email, source = _discovered_recipient(repository, context.business)
         draft = Draft(
             campaign_id=campaign_id,
             business_id=business_id,
             recipient_email=email.strip(),
-            recipient_source="manual" if email.strip() else "",
+            recipient_source=source,
             subject=content.subject,
             body=content.body,
             status=DraftStatus.DRAFT,
@@ -820,17 +852,42 @@ def process_unsubscribe(
 
 
 def import_recipient(
-    store: OutreachStore, draft_id: int, email: str, *, source: str = "manual"
+    store: OutreachStore,
+    draft_id: int,
+    email: str,
+    *,
+    source: str = "manual",
+    repository: Repository | None = None,
 ) -> Draft:
     """Attach a recipient address supplied by the operator (never harvested)."""
     if not is_valid_email(email):
         raise ValueError("recipient email is not valid")
+    if repository is not None:
+        # Known-bad addresses never become send-ready: if contact discovery
+        # recorded this address as INVALID, refuse it outright instead of
+        # letting it through to approval.
+        contact = repository.contact_for_email(normalize_email(email))
+        if contact is not None and contact.email_status is EmailStatus.INVALID:
+            raise ValueError(
+                "address is recorded INVALID by contact discovery and is not "
+                "send-ready"
+            )
+    before = store.get_draft(draft_id)
+    if before is None:
+        raise LookupError(f"draft {draft_id} not found")
+    was_approved = before.status in (DraftStatus.APPROVED, DraftStatus.QUEUED)
     updated = store.update_draft_recipient(draft_id, email, source)
     if updated is None:
         raise LookupError(f"draft {draft_id} not found")
     store.record_audit(
         "recipient_imported", entity_type="draft", entity_id=draft_id,
-        detail={"source": source},
+        detail={
+            "source": source,
+            # Approval is bound to the recipient: changing it invalidates any
+            # prior approval so the draft must be re-reviewed before sending.
+            "approval_invalidated": was_approved
+            and updated.status is DraftStatus.DRAFT,
+        },
     )
     return updated
 

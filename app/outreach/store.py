@@ -32,6 +32,16 @@ from app.outreach.models import (
     Weakness,
 )
 
+# Statuses after which a draft is final: a recipient change must never reset the
+# approval on a draft that has already been sent or reached a terminal outcome,
+# so a send can never be replayed through the front door of a recipient edit.
+_RECIPIENT_TERMINAL_STATUSES = (
+    DraftStatus.SENT,
+    DraftStatus.REPLIED,
+    DraftStatus.BOUNCED,
+    DraftStatus.SUPPRESSED,
+)
+
 
 class OutreachStore:
     def __init__(self, database: Database) -> None:
@@ -127,10 +137,11 @@ class OutreachStore:
                 campaign_id, business_id, recipient_email, recipient_email_norm,
                 recipient_source, subject, body, status, model, confidence,
                 weakness_summary, evidence_json, validation_json, ungrounded_json,
+                analysis_json,
                 created_at, updated_at, approved_at, sent_at,
                 edited_at, queued_at, replied_at, bounced_at,
                 step, follow_up_of, due_at, purpose
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                       ?, ?, ?, ?)
             ON CONFLICT(campaign_id, business_id, step) DO UPDATE SET
                 recipient_email = excluded.recipient_email,
@@ -149,6 +160,7 @@ class OutreachStore:
                 evidence_json = excluded.evidence_json,
                 validation_json = excluded.validation_json,
                 ungrounded_json = excluded.ungrounded_json,
+                analysis_json = excluded.analysis_json,
                 updated_at = excluded.updated_at,
                 approved_at = CASE
                     WHEN outreach_drafts.status IN
@@ -199,6 +211,7 @@ class OutreachStore:
                 json.dumps([_weakness_to_dict(w) for w in draft.evidence]),
                 json.dumps(list(draft.validation)),
                 json.dumps(list(draft.ungrounded_claims)),
+                json.dumps(draft.analysis),
                 draft.created_at or now,
                 now,
                 draft.approved_at,
@@ -390,14 +403,42 @@ class OutreachStore:
     def update_draft_recipient(
         self, draft_id: int, email: str, source: str = ""
     ) -> Draft | None:
+        """Replace a draft's recipient after an operator supplies an address.
+
+        Changing the recipient invalidates any prior approval: approval is bound
+        to the exact recipient, subject and body, so a new address must be
+        re-reviewed before it can be sent. Terminal drafts (already sent or with
+        a final outcome) keep their status and approval so a send is never
+        replayed; only a non-terminal draft is reset to ``DRAFT``.
+        """
+        # Only reset approval when the address actually changes; re-importing
+        # the same address must not silently drop a valid approval.
+        current = self.get_draft(draft_id)
+        if current is None:
+            return None
+        unchanged = normalize_email(current.recipient_email) == normalize_email(email)
+        if unchanged:
+            return current
+        reset = current.status not in _RECIPIENT_TERMINAL_STATUSES
         self.connection.execute(
             """
             UPDATE outreach_drafts
             SET recipient_email = ?, recipient_email_norm = ?, recipient_source = ?,
+                status = CASE WHEN ? THEN ? ELSE status END,
+                approved_at = CASE WHEN ? THEN '' ELSE approved_at END,
                 updated_at = ?
             WHERE id = ?
             """,
-            (email, normalize_email(email), source, utc_now(), draft_id),
+            (
+                email,
+                normalize_email(email),
+                source,
+                1 if reset else 0,
+                str(DraftStatus.DRAFT),
+                1 if reset else 0,
+                utc_now(),
+                draft_id,
+            ),
         )
         self.connection.commit()
         return self.get_draft(draft_id)
@@ -673,6 +714,7 @@ def _row_to_draft(row: sqlite3.Row) -> Draft:
         evidence=evidence,
         validation=tuple(json.loads(row["validation_json"] or "[]")),
         ungrounded_claims=tuple(json.loads(row["ungrounded_json"] or "[]")),
+        analysis=dict(json.loads(row["analysis_json"] or "{}")),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         approved_at=row["approved_at"],

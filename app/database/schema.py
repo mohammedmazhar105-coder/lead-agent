@@ -5,7 +5,9 @@ from __future__ import annotations
 # On-disk schema version, recorded in SQLite's ``user_version`` pragma by
 # :class:`app.database.db.Database`. Bump when ``SCHEMA_SQL`` or a migration
 # changes the layout so a stale database is detected instead of misread.
-SCHEMA_VERSION = 3
+# v4: added ``contacts`` and ``contact_discoveries`` (email discovery).
+# v5: added ``outreach_drafts.analysis_json`` (grounded sales strategy/analysis).
+SCHEMA_VERSION = 5
 
 # The current ``outreach_drafts`` table and its indexes are defined once here.
 # ``SCHEMA_SQL`` splices them in below, and :mod:`app.database.db` reuses
@@ -35,6 +37,7 @@ _OUTREACH_DRAFTS_TABLE = """CREATE TABLE IF NOT EXISTS __TABLE__ (
     evidence_json        TEXT NOT NULL DEFAULT '[]',
     validation_json      TEXT NOT NULL DEFAULT '[]',
     ungrounded_json      TEXT NOT NULL DEFAULT '[]',
+    analysis_json        TEXT NOT NULL DEFAULT '{}',
     created_at           TEXT NOT NULL DEFAULT '',
     updated_at           TEXT NOT NULL DEFAULT '',
     approved_at          TEXT NOT NULL DEFAULT '',
@@ -191,6 +194,51 @@ CREATE TABLE IF NOT EXISTS research_outcomes (
 );
 CREATE INDEX IF NOT EXISTS idx_research_outcomes_business
     ON research_outcomes(business_id);
+
+-- --- Contact discovery: decision-makers and public-source emails ----------
+-- Read-mostly data written only by the contact discovery service. No email
+-- is ever invented: VERIFIED means "observed published on a named source"
+-- (see the evidence quote), INFERRED marks pattern/provider suggestions that
+-- require review, INVALID marks addresses reported unusable. Unknown/invalid
+-- addresses are never used as outreach recipients.
+
+CREATE TABLE IF NOT EXISTS contacts (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id        INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    full_name          TEXT NOT NULL DEFAULT '',
+    name_norm          TEXT NOT NULL DEFAULT '',
+    title              TEXT NOT NULL DEFAULT '',
+    role_tier          INTEGER NOT NULL DEFAULT 6,
+    company_affiliation TEXT NOT NULL DEFAULT '',
+    email              TEXT NOT NULL DEFAULT '',
+    email_norm         TEXT NOT NULL DEFAULT '',
+    email_status       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        email_status IN ('VERIFIED','INFERRED','UNKNOWN','INVALID')),
+    confidence         TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        confidence IN ('VERIFIED','INFERRED','UNKNOWN')),
+    provider           TEXT NOT NULL DEFAULT 'website',
+    source_url         TEXT NOT NULL DEFAULT '',
+    evidence           TEXT NOT NULL DEFAULT '',
+    checked_at         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_identity
+    ON contacts(business_id, name_norm, email_norm);
+CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_id);
+CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email_norm);
+
+CREATE TABLE IF NOT EXISTS contact_discoveries (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id    INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    provider       TEXT NOT NULL DEFAULT '',
+    reason         TEXT NOT NULL DEFAULT '',
+    contacts_found INTEGER NOT NULL DEFAULT 0,
+    emails_found   INTEGER NOT NULL DEFAULT 0,
+    checked_at     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_contact_discoveries_business
+    ON contact_discoveries(business_id);
 
 -- --- Outreach: email research, drafting, review/approval and sending -------
 -- Draft-first by design: rows are created, reviewed and approved locally.

@@ -146,6 +146,151 @@ def _parse_ai_json(content: object) -> dict[str, Any]:
     raise ValueError(f"AI response was not valid JSON: {detail}")
 
 
+def _cache_path(settings: Settings, prompt: str) -> Path | None:
+    """Cache file for this prompt, or None when caching is disabled."""
+    if not settings.ai_cache_enabled:
+        return None
+    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    return Path(settings.cache_dir) / "ai" / f"{digest}.json"
+
+
+def _cache_read(path: Path) -> str | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    content = data.get("content")
+    return content if isinstance(content, str) else None
+
+
+def _cache_write(path: Path, content: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"content": content, "created_at": utc_now()}),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning("ai.cache_write_failed path=%s error=%s", path, exc)
+
+
+def fetch_ai_json(
+    settings: Settings,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0,
+    model: str = "",
+    session: Any = None,
+    budget: AiCallBudget | None = None,
+) -> dict[str, Any]:
+    """Request exactly one JSON object from the configured endpoint.
+
+    This is the shared AI transport. It centralises the behaviour every AI
+    caller must share:
+
+    * the local-endpoint rules (no API key for Ollama/LM Studio, and
+      ``reasoning_effort: "none"`` only for local servers, which reject
+      unknown fields);
+    * the optional response cache (off by default);
+    * the hard per-run call budget;
+    * a single retry for *unusable output* only. Timeouts and non-200
+      responses are never retried: a second identical call would not fix a
+      configuration or resource problem.
+
+    Transport errors, HTTP errors and unusable output raise a controlled
+    :class:`ValueError`; a partially-parsed object is never returned.
+    """
+    if not settings.ai_enabled:
+        raise ValueError("AI is not enabled (set LEAD_AGENT_AI_ENABLED=true)")
+    if not settings.ai_api_key and not _is_local_endpoint(settings.ai_base_url):
+        raise ValueError("AI requires an API key (LEAD_AGENT_AI_API_KEY)")
+
+    if session is None:
+        import requests
+
+        session = requests.Session()
+
+    payload: dict[str, Any] = {
+        "model": model or settings.ai_model,
+        "temperature": temperature,
+        "max_tokens": settings.ai_max_tokens,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+    # Local OpenAI-compatible servers (Ollama) can disable the reasoning trace
+    # of thinking models; without this, qwen3-class models exhaust max_tokens
+    # on reasoning and return HTTP 200 with empty content. Cloud endpoints
+    # reject unknown reasoning fields, so gate on local.
+    if _is_local_endpoint(settings.ai_base_url):
+        payload["reasoning_effort"] = "none"
+    headers = {"Content-Type": "application/json"}
+    if settings.ai_api_key:
+        headers["Authorization"] = f"Bearer {settings.ai_api_key}"
+
+    cache_path = _cache_path(settings, user_prompt)
+    content: str | None = None
+    if cache_path is not None:
+        content = _cache_read(cache_path)
+    fetched = content is None
+    parsed: dict[str, Any] | None = None
+    if not fetched:
+        assert content is not None
+        parsed = _parse_ai_json(content)
+    else:
+        attempts = 0
+        while True:
+            if budget is not None:
+                budget.consume()
+            try:
+                response = session.post(
+                    f"{settings.ai_base_url.rstrip('/')}/chat/completions",
+                    json=payload,
+                    headers=headers,
+                    timeout=settings.ai_timeout,
+                )
+            except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
+                raise ValueError(f"AI request failed: {exc}") from exc
+            if response.status_code != 200:
+                raise ValueError(f"AI request failed with status {response.status_code}")
+
+            attempts += 1
+            reason = ""
+            try:
+                data = response.json()
+                content = data["choices"][0]["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                content = ""
+                reason = f"malformed response envelope ({exc})"
+            if not reason:
+                if not isinstance(content, str) or not content.strip():
+                    reason = "empty content (HTTP 200 but no usable output)"
+                else:
+                    try:
+                        parsed = _parse_ai_json(content)
+                    except ValueError as exc:
+                        reason = str(exc)
+                        parsed = None
+            if parsed is not None:
+                break
+            if attempts >= _MAX_ATTEMPTS:
+                raise ValueError(f"AI request failed after {attempts} attempt(s): {reason}")
+            logger.warning(
+                "ai.unusable_output attempt=%s/%s reason=%s retrying",
+                attempts,
+                _MAX_ATTEMPTS,
+                reason,
+            )
+    if fetched and cache_path is not None and isinstance(content, str):
+        _cache_write(cache_path, content)
+    assert parsed is not None
+    return parsed
+
+
 class AIAnalyzer:
     def __init__(self, settings: Settings, *, session: Any = None) -> None:
         self.settings = settings
@@ -170,83 +315,16 @@ class AIAnalyzer:
 
         choice = select_package(context.score, len(context.locations), context.packages_config)
         prompt = self._evidence_prompt(context)
-        payload: dict[str, Any] = {
-            "model": settings.ai_model,
-            "temperature": 0,
-            "max_tokens": settings.ai_max_tokens,
-            "messages": [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": prompt},
-            ],
-        }
-        # Local OpenAI-compatible servers (Ollama) can disable the reasoning
-        # trace of thinking models; without this, qwen3-class models exhaust
-        # max_tokens on reasoning and return HTTP 200 with empty content.
-        # Cloud endpoints reject unknown reasoning fields, so gate on local.
-        if _is_local_endpoint(settings.ai_base_url):
-            payload["reasoning_effort"] = "none"
-        headers = {"Content-Type": "application/json"}
-        if settings.ai_api_key:
-            headers["Authorization"] = f"Bearer {settings.ai_api_key}"
-
-        cache_path = self._cache_path(prompt)
-        content: str | None = None
-        if cache_path is not None:
-            content = self._cache_read(cache_path)
-        fetched = content is None
-        parsed: dict[str, Any] | None = None
-        if not fetched:
-            parsed = _parse_ai_json(content)
-        else:
-            attempts = 0
-            while True:
-                if budget is not None:
-                    budget.consume()
-                try:
-                    response = self.session.post(
-                        f"{settings.ai_base_url.rstrip('/')}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                        timeout=settings.ai_timeout,
-                    )
-                except Exception as exc:  # noqa: BLE001 - surface as a clean domain error
-                    raise ValueError(f"AI request failed: {exc}") from exc
-                if response.status_code != 200:
-                    raise ValueError(
-                        f"AI request failed with status {response.status_code}"
-                    )
-
-                attempts += 1
-                reason = ""
-                try:
-                    data = response.json()
-                    content = data["choices"][0]["message"]["content"]
-                except (ValueError, KeyError, IndexError, TypeError) as exc:
-                    content = ""
-                    reason = f"malformed response envelope ({exc})"
-                if not reason:
-                    if not isinstance(content, str) or not content.strip():
-                        reason = "empty content (HTTP 200 but no usable output)"
-                    else:
-                        try:
-                            parsed = _parse_ai_json(content)
-                        except ValueError as exc:
-                            reason = str(exc)
-                            parsed = None
-                if parsed is not None:
-                    break
-                if attempts >= _MAX_ATTEMPTS:
-                    raise ValueError(
-                        f"AI analysis failed after {attempts} attempt(s): {reason}"
-                    )
-                logger.warning(
-                    "ai.unusable_output attempt=%s/%s reason=%s retrying",
-                    attempts,
-                    _MAX_ATTEMPTS,
-                    reason,
-                )
-        if fetched and cache_path is not None and isinstance(content, str):
-            self._cache_write(cache_path, content)
+        # The shared transport owns the request, the optional cache, the call
+        # budget and the single retry for unusable output.
+        parsed = fetch_ai_json(
+            settings,
+            system_prompt=_SYSTEM_PROMPT,
+            user_prompt=prompt,
+            temperature=0,
+            session=self.session,
+            budget=budget,
+        )
 
         raw_pains = parsed.get("pain_points", [])
         raw_opportunities = parsed.get("opportunities", [])
@@ -300,35 +378,6 @@ class AIAnalyzer:
             created_at=utc_now(),
         )
 
-    def _cache_path(self, prompt: str) -> Path | None:
-        """Cache file for this evidence, or None when caching is disabled."""
-        if not self.settings.ai_cache_enabled:
-            return None
-        digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-        return Path(self.settings.cache_dir) / "ai" / f"{digest}.json"
-
-    @staticmethod
-    def _cache_read(path: Path) -> str | None:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        content = data.get("content")
-        return content if isinstance(content, str) else None
-
-    @staticmethod
-    def _cache_write(path: Path, content: str) -> None:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps({"content": content, "created_at": utc_now()}),
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            logger.warning("ai.cache_write_failed path=%s error=%s", path, exc)
-
     @staticmethod
     def _evidence_prompt(context: AnalysisContext) -> str:
         keys = [signal.key for signal in context.signals]
@@ -349,10 +398,16 @@ class AIAnalyzer:
         return "\n".join(lines)
 
 
-# Public aliases so other modules (e.g. the outreach drafter) can reuse the
-# same tolerant JSON parsing and local-endpoint detection without duplicating
-# the logic or importing private names.
+# Public aliases so other modules (e.g. the outreach drafter and the sales
+# drafter) can reuse the same tolerant JSON parsing, local-endpoint detection
+# and HTTP transport without duplicating the logic or importing private names.
 parse_ai_json = _parse_ai_json
 is_local_endpoint = _is_local_endpoint
 
-__all__ = ["AIAnalyzer", "AiCallBudget", "is_local_endpoint", "parse_ai_json"]
+__all__ = [
+    "AIAnalyzer",
+    "AiCallBudget",
+    "fetch_ai_json",
+    "is_local_endpoint",
+    "parse_ai_json",
+]
