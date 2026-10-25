@@ -71,6 +71,58 @@ _BANNED_PHRASES: tuple[str, ...] = (
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 
+# A placeholder means the draft was never finished. Only bracketed/generic
+# tokens are matched, so a business whose real name contains "Company" is not
+# falsely flagged.
+_PLACEHOLDER_RE = re.compile(
+    r"(\[[^\]\n]{1,40}\]"
+    r"|\{\{?[^{}\n]{1,40}\}?\}"
+    r"|<[^>\n]{1,40}>"
+    r"|\blorem ipsum\b"
+    r"|\bTBD\b"
+    r"|\bTODO\b"
+    r"|\bXXX\b"
+    r"|\byour company name\b"
+    r"|\bfirst name\b"
+    r"|\binsert (?:name|company|value|detail)\b)",
+    re.IGNORECASE,
+)
+_GREETING_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|dear|good (?:morning|afternoon|evening))\b",
+    re.IGNORECASE,
+)
+_GREETING_NAME_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|dear)\s+([A-Za-z][A-Za-z'’\-]*)", re.IGNORECASE
+)
+# One low-friction ask. Deliberately conservative: a body with none of these
+# has no clear next step for the reader.
+_CTA_RE = re.compile(
+    r"(?:"
+    r"would you (?:be open|like|mind|consider)"
+    r"|are you (?:open|interested)"
+    r"|could we|can we|shall we"
+    r"|do you have (?:\d+|a few|ten|fifteen|twenty|thirty) minutes"
+    r"|(?:short|quick|brief) (?:call|chat|conversation)"
+    r"|\b(?:15|20|30)[ -]minute (?:call|chat|conversation)"
+    r"|book a (?:call|time|slot)"
+    r"|schedule a (?:call|time)"
+    r"|let me know"
+    r"|\breply\b"
+    r"|worth (?:a|your time)"
+    r")",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Numbers that assert a business outcome. These must be traceable to recorded
+# evidence; durations such as "15-minute" are deliberately not matched.
+_MONEY_RE = re.compile(
+    r"(?:[$£€]\s?\d[\d,]*(?:\.\d+)?"
+    r"|\b\d[\d,]*(?:\.\d+)?\s?(?:dollars?|pounds?|euros?|usd|gbp|eur)\b)",
+    re.IGNORECASE,
+)
+_PERCENT_RE = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+_MULTIPLIER_RE = re.compile(r"\b\d+(?:\.\d+)?\s?x\b", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class SalesDraft:
@@ -100,6 +152,30 @@ def _banned_hit(text: str) -> str | None:
     return None
 
 
+def _normalise(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def _subject_is_personalised(subject: str, brief: SalesBrief) -> bool:
+    """The subject names the business or the known recipient.
+
+    When no name was recorded there is nothing to personalise with, so the
+    check is skipped rather than failing a draft for missing input.
+    """
+    lowered = subject.lower()
+    business_name = brief.business.name.strip()
+    if business_name and business_name.lower() in lowered:
+        return True
+    recipient = brief.recipient
+    if recipient is not None and recipient.full_name.strip():
+        first_name = recipient.full_name.split()[0]
+        if first_name.lower() in lowered or recipient.full_name.strip().lower() in lowered:
+            return True
+    return not business_name and (
+        recipient is None or not recipient.full_name.strip()
+    )
+
+
 def validate_sales_draft(
     draft: SalesDraft,
     *,
@@ -110,23 +186,69 @@ def validate_sales_draft(
 
     * banned / manipulative phrases (including fabricated urgency and invented
       losses) are rejected;
-    * the body must be within the short-form word budget;
-    * any URL in the body must appear in the recorded evidence (no invented
-      sources).
+    * the body must open with a greeting, address a named recipient by name and
+      contain one clear call to action;
+    * the subject must name the business or recipient and must not duplicate
+      the body;
+    * placeholder tokens, repeated sentences and a body outside the short-form
+      word budget are rejected;
+    * any URL, money amount, percentage or multiplier must appear in the
+      recorded evidence (no invented sources or results).
     """
     problems: list[str] = []
-    if not draft.subject.strip():
+    subject = draft.subject.strip()
+    body = draft.body.strip()
+    if not subject:
         problems.append("Subject is empty")
-    if not draft.body.strip():
+    if not body:
         problems.append("Body is empty")
 
-    for field_name, text in (("subject", draft.subject), ("body", draft.body)):
+    for field_name, text in (("subject", subject), ("body", body)):
         hit = _banned_hit(text)
         if hit:
             problems.append(f"{field_name} contains banned phrase: {hit}")
 
+    if subject and body and _normalise(subject) == _normalise(body):
+        problems.append("Subject and body are identical")
+
+    for field_name, text in (("subject", subject), ("body", body)):
+        placeholder = _PLACEHOLDER_RE.search(text)
+        if placeholder:
+            problems.append(
+                f"{field_name} contains placeholder text: {placeholder.group(0)}"
+            )
+
+    if body and not _GREETING_RE.match(body):
+        problems.append("Body must open with a greeting")
+
+    recipient = brief.recipient
+    if body and recipient is not None and recipient.named:
+        parts = recipient.full_name.split()
+        first_name = parts[0] if parts else ""
+        if first_name:
+            greeting = _GREETING_NAME_RE.match(body)
+            if greeting is None or greeting.group(1).lower() != first_name.lower():
+                problems.append(
+                    f"Body must greet the named recipient as {first_name}"
+                )
+
+    if body and not _CTA_RE.search(body):
+        problems.append("Body is missing a clear call to action")
+
+    if subject and not _subject_is_personalised(subject, brief):
+        problems.append("Subject is not personalised to the business or recipient")
+
+    if body:
+        sentences = [
+            _normalise(part)
+            for part in _SENTENCE_SPLIT_RE.split(body)
+            if len(_WORD_RE.findall(part)) >= 6
+        ]
+        if len(sentences) != len(set(sentences)):
+            problems.append("Body repeats a sentence")
+
     count = word_count(draft.body)
-    if draft.body.strip() and not (_MIN_WORDS <= count <= _MAX_WORDS):
+    if body and not (_MIN_WORDS <= count <= _MAX_WORDS):
         problems.append(
             f"Body must be {_MIN_WORDS}-{_MAX_WORDS} words (has {count}); "
             f"target {_TARGET_MIN_WORDS}-{_TARGET_MAX_WORDS}"
@@ -136,6 +258,18 @@ def validate_sales_draft(
     for url in _URL_RE.findall(draft.body):
         if url.rstrip(".,)").lower() not in allowed_lower:
             problems.append(f"Body cites an unrecorded URL: {url}")
+
+    for pattern, label in (
+        (_MONEY_RE, "money"),
+        (_PERCENT_RE, "percentage"),
+        (_MULTIPLIER_RE, "multiplier"),
+    ):
+        for match in pattern.finditer(draft.body):
+            token = match.group(0)
+            if _normalise(token) not in allowed_lower:
+                problems.append(
+                    f"Body states an unsupported {label} claim: {token}"
+                )
 
     for state_field, claim in (
         ("observation", brief.observation),
@@ -187,9 +321,11 @@ _SYSTEM_PROMPT = (
     "to a short call.\n"
     "- No generic praise, no feature lists, no empty superlatives, no fake "
     "urgency or scarcity unless a documented limitation is supplied, no "
-    "invented competitor activity.\n"
-    "- Address the named decision-maker by name if one is supplied; otherwise "
-    "keep it neutral.\n"
+    "invented competitor activity, no placeholder tokens such as [First Name].\n"
+    "- Open with a greeting; address the named decision-maker by name if one is "
+    "supplied, otherwise keep it neutral.\n"
+    "- Make the subject specific to the business or recipient, and end with one "
+    "clear, low-pressure call to action.\n"
     "Respond with JSON only:\n"
     '{"subject": "...", "body": "...", "observation": "...", "problem": "...", '
     '"capability": "...", "evidence_keys": ["..."], "principle_keys": ["..."], '

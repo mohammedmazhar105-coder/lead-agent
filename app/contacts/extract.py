@@ -21,12 +21,12 @@ before any of this runs). Rules, never guesses that invent facts:
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from urllib.parse import unquote
 
 from app.contacts.roles import iter_role_matches, match_role_tier
-from app.database.dedup import normalize_domain, normalize_name
+from app.database.dedup import normalize_address, normalize_domain, normalize_name
 from app.models import Business, Confidence, EmailStatus
 from app.outreach.compliance import is_valid_email, normalize_email
 
@@ -130,6 +130,17 @@ _STATUS_PREFERENCE = {
 }
 
 
+# Rejection reasons reported for accounting only. Rejected values never
+# become contacts and are never logged; only counts leave this module.
+REASON_INVALID = "invalid_or_placeholder"
+REASON_INSUFFICIENT_ATTRIBUTION = "insufficient_attribution"
+
+_REJECTION_LABELS = {
+    REASON_INVALID: "invalid/placeholder",
+    REASON_INSUFFICIENT_ATTRIBUTION: "insufficient attribution",
+}
+
+
 @dataclass(frozen=True)
 class Candidate:
     """One extracted decision-maker/contact candidate (pre-persistence)."""
@@ -144,6 +155,33 @@ class Candidate:
     evidence: str = ""
 
 
+@dataclass(frozen=True)
+class ExtractionReport:
+    """Extraction result plus evidence-accounting counters.
+
+    ``rejected`` counts distinct ``(page_url, email)`` observations that
+    were dropped before persistence: placeholder/invalid addresses and
+    addresses with insufficient attribution evidence. Counts are safe to
+    display or log; the rejected addresses themselves are not.
+    """
+
+    candidates: tuple[Candidate, ...] = ()
+    rejected: int = 0
+    rejected_by_reason: Mapping[str, int] = field(default_factory=dict)
+
+
+def rejection_note(counts: Mapping[str, int]) -> str:
+    """Privacy-safe operator note describing rejected observations."""
+    total = sum(counts.values())
+    if not total:
+        return ""
+    parts = ", ".join(
+        f"{count} {_REJECTION_LABELS.get(reason, reason)}"
+        for reason, count in sorted(counts.items())
+    )
+    return f"{total} published address(es) rejected ({parts})"
+
+
 def _valid_email(raw: str) -> bool:
     """Placeholder-safe validity check for a discovered address."""
     email = normalize_email(unquote(raw))
@@ -155,6 +193,74 @@ def _valid_email(raw: str) -> bool:
     if domain.endswith(_PLACEHOLDER_DOMAIN_SUFFIXES):
         return False
     return True
+
+
+def _same_or_subdomain(host: str, base: str) -> bool:
+    """True when ``host`` is ``base`` or a subdomain of it."""
+    return bool(host and base) and (host == base or host.endswith("." + base))
+
+
+def _domain_anchor(business: Business) -> str:
+    """The recorded domain is the trust anchor (never the landing host)."""
+    return normalize_domain(business.domain) or normalize_domain(business.website)
+
+
+def _locality_tokens(business: Business) -> tuple[str, ...]:
+    """Location evidence that may corroborate an off-domain address.
+
+    A normalized city (3+ chars) and, when the street address carries a
+    house number, ``"<number> <first street word>"`` (e.g. ``"208 colorado"``).
+    """
+    tokens: list[str] = []
+    city = normalize_name(business.city)
+    if len(city) >= 3:
+        tokens.append(city)
+    parts = normalize_address(business.address).split()
+    for index, part in enumerate(parts[:-1]):
+        if part.isdigit() and parts[index + 1].isalpha():
+            tokens.append(f"{part} {parts[index + 1]}")
+            break
+    return tuple(tokens)
+
+
+def _locality_matches(evidence: str, business: Business) -> bool:
+    tokens = _locality_tokens(business)
+    if not tokens:
+        return False
+    haystack = f" {normalize_name(evidence)} "
+    return any(f" {token} " in haystack for token in tokens)
+
+
+def _is_attributable(
+    email: str,
+    *,
+    evidence: str,
+    business: Business,
+    page_url: str,
+) -> bool:
+    """Decide whether an observed address belongs to this business.
+
+    Accepted when, in order:
+
+    1. the mailbox domain equals/is a subdomain of the recorded business
+       domain (canonical ownership);
+    2. the page host equals/is a subdomain of the recorded business domain
+       (the business's own site published an alternate brand domain);
+    3. the observation's evidence window names the business's city or its
+       house-number + street (the redirected/alternate page is genuinely
+       about this location).
+
+    Everything else - including a sibling chain's locations index that
+    merely happens to publish real addresses - is rejected.
+    """
+    anchor = _domain_anchor(business)
+    email_domain = email.rpartition("@")[2]
+    if _same_or_subdomain(email_domain, anchor):
+        return True
+    page_host = normalize_domain(page_url)
+    if _same_or_subdomain(page_host, anchor):
+        return True
+    return _locality_matches(evidence, business)
 
 
 def _excerpt(text: str, *, limit: int = EVIDENCE_LIMIT) -> str:
@@ -252,27 +358,54 @@ def _title_tier_line(
     return "", _excerpt(line, limit=TITLE_LIMIT), None
 
 
-def _collect_emails(text: str) -> list[tuple[str, int]]:
-    """All plausible published addresses with their match positions.
+def _raw_emails(text: str) -> list[tuple[str, int]]:
+    """All literal address-shaped observations with their match positions."""
+    return [
+        (normalize_email(f"{match.group(1)}@{match.group(2)}"), match.start())
+        for match in _EMAIL_RE.finditer(text)
+    ]
 
-    Placeholder-safe and deliberately conservative: only addresses that
-    appear literally in the page count as observations.
+
+def _raw_mailtos(html: str) -> list[tuple[str, int]]:
+    return [
+        (
+            normalize_email(
+                unquote(match.group(1)).split("?")[0].strip().strip("<>")
+            ),
+            match.start(),
+        )
+        for match in _MAILTO_RE.finditer(html)
+    ]
+
+
+def _attributable_observations(
+    observations: list[tuple[str, int]],
+    body: str,
+    *,
+    business: Business,
+    page_url: str,
+    radius: int,
+    rejected: dict[str, str],
+) -> list[tuple[str, int]]:
+    """Keep only valid, attributable observations; record the rest.
+
+    Rejections are keyed by normalized email so repeated mentions on one
+    page count once. The values never leave this module as data - only the
+    reason counts are reported.
     """
-    found: list[tuple[str, int]] = []
-    for match in _EMAIL_RE.finditer(text):
-        email = f"{match.group(1)}@{match.group(2)}"
-        if _valid_email(email):
-            found.append((normalize_email(email), match.start()))
-    return sorted(found, key=lambda item: item[1])
-
-
-def _collect_mailtos(html: str) -> list[tuple[str, int]]:
-    found: list[tuple[str, int]] = []
-    for match in _MAILTO_RE.finditer(html):
-        email = unquote(match.group(1)).split("?")[0].strip().strip("<>")
-        if _valid_email(email):
-            found.append((normalize_email(email), match.start()))
-    return found
+    kept: list[tuple[str, int]] = []
+    for email, pos in observations:
+        if not _valid_email(email):
+            rejected.setdefault(email, REASON_INVALID)
+            continue
+        window, _ = _window(body, pos, pos, radius)
+        if not _is_attributable(
+            email, evidence=window, business=business, page_url=page_url
+        ):
+            rejected.setdefault(email, REASON_INSUFFICIENT_ATTRIBUTION)
+            continue
+        kept.append((email, pos))
+    return kept
 
 
 def _title_at(text: str, match: re.Match[str]) -> str:
@@ -291,19 +424,49 @@ def _title_at(text: str, match: re.Match[str]) -> str:
 
 def _extract_page(
     page: object, business: Business
-) -> tuple[list[Candidate], set[str]]:
+) -> tuple[list[Candidate], set[str], dict[str, str]]:
     """Extract candidates from one fetched page.
 
-    Returns ``(candidates, attributed_emails)`` so callers can drop generic
-    rows for addresses already tied to a person.
+    Returns ``(candidates, attributed_emails, rejected)`` so callers can
+    drop generic rows for addresses already tied to a person and account
+    for addresses rejected for insufficient evidence.
     """
     url = str(getattr(page, "url", "") or "")
     text = str(getattr(page, "text", "") or "")
     html = str(getattr(page, "html", "") or "")
     business_names = {normalize_name(business.name)}
 
-    text_emails = _collect_emails(text) if text else []
-    html_mailtos = _collect_mailtos(html) if html else []
+    rejected: dict[str, str] = {}
+    text_emails = (
+        _attributable_observations(
+            _raw_emails(text),
+            text,
+            business=business,
+            page_url=url,
+            radius=EVIDENCE_CHARS,
+            rejected=rejected,
+        )
+        if text
+        else []
+    )
+    html_mailtos = (
+        _attributable_observations(
+            _raw_mailtos(html),
+            html,
+            business=business,
+            page_url=url,
+            radius=HTML_ATTRIBUTION_CHARS,
+            rejected=rejected,
+        )
+        if html
+        else []
+    )
+    # An address observed elsewhere on the same page with valid evidence is
+    # not rejected, even if a weaker mention lacked it.
+    accepted_emails = {email for email, _ in text_emails}
+    accepted_emails.update(email for email, _ in html_mailtos)
+    for email in accepted_emails:
+        rejected.pop(email, None)
     candidates: list[Candidate] = []
     attributed: set[str] = set()
 
@@ -424,7 +587,7 @@ def _extract_page(
                 evidence=_excerpt(html[lo:hi]),
             )
         )
-    return candidates, attributed
+    return candidates, attributed, rejected
 
 
 def _better(a: Candidate, b: Candidate) -> Candidate:
@@ -535,20 +698,48 @@ def apply_pattern_inference(
     return result
 
 
+def extract_contacts_with_report(
+    pages: Sequence[object], business: Business
+) -> ExtractionReport:
+    """Extract contacts and reconcile rejected observations.
+
+    Rejections are deduplicated by ``(page_url, email)``: a mailbox repeated
+    on one page counts once, while the same mailbox on two pages counts
+    twice. This keeps the totals reconcilable with per-page processing.
+    """
+    all_candidates: list[Candidate] = []
+    seen: set[tuple[str, str]] = set()
+    counts: dict[str, int] = {}
+    for page in pages:
+        page_candidates, _attributed, page_rejected = _extract_page(page, business)
+        all_candidates.extend(page_candidates)
+        page_url = str(getattr(page, "url", "") or "")
+        for email, reason in page_rejected.items():
+            key = (page_url, email)
+            if key in seen:
+                continue
+            seen.add(key)
+            counts[reason] = counts.get(reason, 0) + 1
+    return ExtractionReport(
+        candidates=tuple(merge_candidates(all_candidates)),
+        rejected=len(seen),
+        rejected_by_reason=counts,
+    )
+
+
 def extract_contacts(
     pages: Sequence[object], business: Business
 ) -> list[Candidate]:
     """Extract and merge contact candidates from fetched pages."""
-    all_candidates: list[Candidate] = []
-    for page in pages:
-        page_candidates, _attributed = _extract_page(page, business)
-        all_candidates.extend(page_candidates)
-    return merge_candidates(all_candidates)
+    return list(extract_contacts_with_report(pages, business).candidates)
 
 
 __all__ = [
     "Candidate",
+    "ExtractionReport",
     "apply_pattern_inference",
     "extract_contacts",
+    "extract_contacts_with_report",
     "merge_candidates",
+    "rejection_note",
 ]

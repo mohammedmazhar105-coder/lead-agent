@@ -19,9 +19,12 @@ _FOLLOWUP_MARKER_COLUMN = "follow_up_of"
 # The per-draft purpose (marketing vs transactional) is the next addition after
 # the follow-up columns; its presence marks a fully current drafts table.
 _PURPOSE_MARKER_COLUMN = "purpose"
-# The grounded sales strategy/analysis blob is the newest addition; its presence
+# The grounded sales strategy/analysis blob is the next addition; its presence
 # marks a drafts table that matches the current layout.
 _ANALYSIS_MARKER_COLUMN = "analysis_json"
+# The exact-version approval fingerprint is the newest addition; its presence is
+# part of the current layout check.
+_APPROVED_HASH_MARKER_COLUMN = "approved_content_hash"
 
 # Scratch table used to rebuild ``outreach_drafts`` inside the migration
 # transaction. It is renamed to ``outreach_drafts`` (and the old tables dropped)
@@ -42,6 +45,7 @@ def _drafts_schema_current(table_sql: str) -> bool:
         and _FOLLOWUP_MARKER_COLUMN in table_sql
         and _PURPOSE_MARKER_COLUMN in table_sql
         and _ANALYSIS_MARKER_COLUMN in table_sql
+        and _APPROVED_HASH_MARKER_COLUMN in table_sql
     )
 
 

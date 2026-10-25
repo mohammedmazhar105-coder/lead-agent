@@ -564,6 +564,7 @@ async function openDrawer(id) {
   );
 
   const scoreBox = el("div", { class: "section" });
+  const profileBox = el("div", { class: "section" });
   const analysisBox = el("div", { class: "section" });
   const signalBox = el("div", { class: "section" });
   const researchBox = el("div", { class: "section" });
@@ -608,13 +609,14 @@ async function openDrawer(id) {
   function reload() { closeDrawer(); openDrawer(id); }
 
   renderScore(scoreBox, data);
+  renderProfile(profileBox, data.profile);
   renderAnalysis(analysisBox, data.analysis);
   renderSignals(signalBox, data.signals);
   renderResearch(researchBox, data.research);
   renderContacts(contactBox, data, id);
 
   clear(drawer);
-  drawer.append(head, actions, el("div", { class: "section" }, el("h3", { text: "Details" }), info), scoreBox, analysisBox, signalBox, researchBox, contactBox);
+  drawer.append(head, actions, el("div", { class: "section" }, el("h3", { text: "Details" }), info), scoreBox, profileBox, analysisBox, signalBox, researchBox, contactBox);
 }
 
 function openDrawerReplace() { /* retained for symmetry; reload handles refresh */ }
@@ -649,6 +651,40 @@ function renderScore(box, data) {
     parts,
     el("div", { class: "section" }, el("h3", { text: "Contributions" }), ...(contribs.length ? contribs : [el("div", { class: "faint", text: "No contributions." })]))
   );
+}
+
+function renderProfile(box, profile) {
+  box.appendChild(el("h3", { text: "Evidence profile" }));
+  if (!profile || !Array.isArray(profile.fields) || !profile.fields.length) {
+    box.appendChild(el("div", { class: "faint", text: "No profile recorded." }));
+    return;
+  }
+  const labels = {};
+  for (const field of profile.fields) labels[field.key] = field.label || field.key;
+  box.appendChild(el("div", { class: "faint mb",
+    text: profile.verified + " verified · " + profile.inferred + " inferred · "
+      + profile.unknown + " unknown · " + profile.completeness_pct + "% recorded" }));
+  box.appendChild(el("table", {},
+    el("thead", {}, el("tr", {},
+      el("th", { text: "Field" }), el("th", { text: "Value" }),
+      el("th", { text: "Evidence" }), el("th", { text: "Source" }),
+      el("th", { text: "Observed" })
+    )),
+    el("tbody", {}, ...profile.fields.map((field) =>
+      el("tr", {},
+        el("td", { text: field.label || field.key }),
+        el("td", { text: field.value || "Not recorded" }),
+        el("td", {}, confPill(field.confidence), field.evidence
+          ? el("div", { class: "faint", text: field.evidence }) : null),
+        el("td", { class: "faint", text: field.source || "" }),
+        el("td", { class: "faint", text: field.observed_at || "" })
+      )
+    ))
+  ));
+  if (profile.gaps && profile.gaps.length) {
+    box.appendChild(el("div", { class: "faint mt",
+      text: "Gaps: " + profile.gaps.map((key) => labels[key] || key).join(", ") }));
+  }
 }
 
 function renderAnalysis(box, analysis) {
@@ -1330,6 +1366,27 @@ function draftCardRow(d, config, reload, selected) {
 
   const analysisPanel = renderDraftAnalysis(d.analysis);
 
+  /* The operator reviews the exact message before approving, so the full
+     subject and body are always shown rather than hidden behind a details
+     element. The preview below additionally shows the rendered footer and any
+     compliance problems for the current recipient. */
+  const messagePanel = el("div", { class: "draft-message" },
+    el("div", { class: "subtle", text: "Subject: " + (d.subject || "(empty)") }),
+    el("pre", { class: "preview", text: d.body || "(empty body)" }));
+
+  /* Bind the displayed approval to the exact content version. A fingerprint is
+     written on approval and cleared by any edit/regenerate/recipient change;
+     an approved draft with no fingerprint fails closed at send time. */
+  const versionLine = d.approved_content_hash
+    ? el("div", { class: "faint", title: d.approved_content_hash,
+        text: "Approved exact version " + d.approved_content_hash.slice(0, 12)
+          + "… · any edit or regenerate requires approval again" })
+    : ((d.status === "APPROVED" || d.status === "QUEUED")
+        ? el("div", { class: "faint", text: "No approved content fingerprint — re-approve before this can send." })
+        : null);
+
+  const outcomePanel = draftOutcomePanel(d, reload);
+
   return el("div", { class: "draft-card" },
     el("div", { class: "row-between" },
       el("div", { class: "row-start" }, checkbox,
@@ -1337,14 +1394,84 @@ function draftCardRow(d, config, reload, selected) {
         el("span", { class: "faint", text: " · " + (d.model || "template") + (d.confidence ? " · " + d.confidence : "") }),
         stepNote),
       el("span", { class: "faint", text: d.weakness_summary || "" })),
-    el("div", { class: "subtle", text: d.subject }),
+    messagePanel,
+    versionLine,
     analysisPanel,
     problems,
     el("div", { class: "toolbar" }, field("Recipient", emailInput), saveBtn, approveBtn, rejectBtn, regenBtn),
     editor,
     preview,
+    outcomePanel,
     outcome,
     followupActions
+  );
+}
+
+/* Manually recorded meeting/outcome trail for one draft.
+
+   There is no calendar, CRM or inbound-mail integration, so every step is
+   entered by the operator with a reference. Sending an email never books a
+   meeting, and an unrecorded attendance/conversion stays UNKNOWN. Steps are
+   ordered: BOOKED -> ATTENDED/NO_SHOW -> CONVERTED/NOT_CONVERTED. */
+function draftOutcomePanel(d, reload) {
+  const recorded = d.outcome || null;
+  const canRecord = d.status === "SENT" || d.status === "REPLIED";
+  if (!recorded && !canRecord) return null;
+
+  const stage = recorded ? recorded.stage : "NOT_BOOKED";
+  const post = async (body, okMessage) => {
+    try {
+      await api("POST", "/api/outreach/drafts/" + d.id + "/outcome", body);
+      toast(okMessage, "", "ok");
+      reload();
+    } catch (err) { toast("Outcome not recorded", err.message, "err"); }
+  };
+
+  const controls = [];
+  if (canRecord && (!recorded || !recorded.booked)) {
+    controls.push(el("button", { class: "btn primary", text: "Record booking", onclick: () => {
+      const reference = window.prompt("Booking reference (calendar confirmation, reply, or other evidence)");
+      if (!reference || !reference.trim()) {
+        toast("Booking not recorded", "A reference is required", "warn");
+        return;
+      }
+      post({ stage: "BOOKED", evidence: reference.trim(), recorded_by: "dashboard" }, "Booking recorded");
+    } }));
+  } else if (canRecord && recorded && recorded.attendance === "UNKNOWN") {
+    controls.push(
+      el("button", { class: "btn", text: "Attended", onclick: () =>
+        post({ stage: "ATTENDED", recorded_by: "dashboard" }, "Attendance recorded") }),
+      el("button", { class: "btn", text: "No-show", onclick: () =>
+        post({ stage: "NO_SHOW", recorded_by: "dashboard" }, "No-show recorded") }));
+  }
+  if (canRecord && recorded && recorded.attendance === "ATTENDED" && recorded.conversion === "UNKNOWN") {
+    controls.push(
+      el("button", { class: "btn", text: "Converted", onclick: () =>
+        post({ stage: "CONVERTED", recorded_by: "dashboard" }, "Conversion recorded") }),
+      el("button", { class: "btn", text: "Not converted", onclick: () =>
+        post({ stage: "NOT_CONVERTED", recorded_by: "dashboard" }, "Outcome recorded") }));
+  }
+
+  const details = [];
+  if (recorded) {
+    if (recorded.booking_evidence) {
+      details.push(el("div", { class: "faint", text: "Booking evidence: " + recorded.booking_evidence
+        + (recorded.booking_source ? " (" + recorded.booking_source + ")" : "") }));
+    }
+    if (recorded.notes) details.push(el("div", { class: "faint", text: "Notes: " + recorded.notes }));
+    if (recorded.recorded_by) details.push(el("div", { class: "faint", text: "Recorded by: " + recorded.recorded_by }));
+  }
+
+  return el("details", { class: "analysis", open: canRecord },
+    el("summary", { text: "Meeting & outcome · " + stage }),
+    el("div", { class: "row-start" },
+      el("span", { class: "pill", text: "Stage: " + stage }),
+      el("span", { class: "pill", text: "Attendance: " + (recorded ? recorded.attendance : "UNKNOWN") }),
+      el("span", { class: "pill", text: "Conversion: " + (recorded ? recorded.conversion : "UNKNOWN") })),
+    el("div", { class: "faint", text: "Recorded manually — UNKNOWN means not recorded, not a negative result. "
+      + "A send never creates a booking." }),
+    ...details,
+    controls.length ? el("div", { class: "toolbar" }, ...controls) : null
   );
 }
 

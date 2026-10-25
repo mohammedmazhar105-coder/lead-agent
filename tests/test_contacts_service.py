@@ -6,7 +6,7 @@ providers, so no test performs network I/O.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -43,6 +43,8 @@ class FakeProvider:
     detail: str = ""
     notes: tuple[str, ...] = ()
     raises: Exception | None = None
+    rejected: int = 0
+    rejected_by_reason: dict[str, int] = field(default_factory=dict)
 
     def discover(self, business, *, force=False):  # noqa: ANN001, ARG002
         if self.raises is not None:
@@ -54,6 +56,8 @@ class FakeProvider:
             reason=self.reason,
             detail=self.detail,
             notes=self.notes,
+            rejected=self.rejected,
+            rejected_by_reason=self.rejected_by_reason,
         )
 
 
@@ -228,6 +232,28 @@ def test_discovery_persists_provider_contacts_and_records_a_run(
     assert run is not None
     assert run.provider == "website"
     assert run.reason == "ok"
+
+
+def test_rejected_addresses_are_aggregated_without_being_stored(repository) -> None:
+    business = _seed_business(repository.db, city="Austin")
+    provider = FakeProvider(
+        contacts=(),
+        rejected=3,
+        rejected_by_reason={
+            "insufficient_attribution": 2,
+            "invalid_or_placeholder": 1,
+        },
+    )
+    outcome = discover_contacts(
+        repository, business.id, _settings(), providers=[provider]
+    )
+    assert outcome.rejected == 3
+    assert outcome.rejected_by_reason == {
+        "insufficient_attribution": 2,
+        "invalid_or_placeholder": 1,
+    }
+    assert any("rejected" in note for note in outcome.notes)
+    assert repository.contacts_for(business.id) == []
 
 
 def test_no_website_provider_result_is_not_a_failure(repository) -> None:

@@ -384,6 +384,10 @@ def test_transactional_purpose_bypasses_marketing_requirement():
 
     transactional = replace(draft, purpose=MessagePurpose.TRANSACTIONAL)
     store.upsert_draft(transactional)
+    # Purpose is part of the exact-version approval fingerprint, so changing it
+    # invalidates the old approval. Re-open the draft and approve the new version.
+    store.set_draft_status(draft.id, DraftStatus.DRAFT)
+    service.approve_draft(store, _settings(), draft.id)
 
     provider = FakeEmailProvider()
     attempts = service.send_campaign(store, _settings(), campaign.id, provider=provider)

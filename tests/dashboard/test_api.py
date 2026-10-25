@@ -77,6 +77,11 @@ def test_business_detail_endpoint_and_errors(client, seed):
     business_id = seed(score=True)
     ok = json_body(client.get(f"/api/businesses/{business_id}"))
     assert ok["business"]["name"] == "Acme Spa"
+    assert ok["profile"]["business_id"] == business_id
+    assert ok["profile"]["total"] == 17
+    assert isinstance(ok["profile"]["completeness_pct"], int)
+    assert any(field["key"] == "name" for field in ok["profile"]["fields"])
+    assert all("observed_at" in field for field in ok["profile"]["fields"])
     assert client.get("/api/businesses/999999").status == 404
     assert client.get("/api/businesses/not-an-int").status == 400
 

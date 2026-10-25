@@ -50,8 +50,8 @@ environment variables. Override path can be passed per loader.
 **Location**: `app/database/`
 
 **Key files**:
-- `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes`, `contacts`, `contact_discoveries` plus indexes, and the outreach tables `outreach_campaigns`, `outreach_drafts`, `outreach_suppression`, `outreach_permissions`, `outreach_send_attempts`, `outreach_audit`; `SCHEMA_VERSION = 5` (v3 adds `outreach_permissions` and `outreach_drafts.purpose`; v4 adds `contacts` / `contact_discoveries`; v5 adds `outreach_drafts.analysis_json` for grounded sales strategy/analysis).
-- `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`, and a `schema_version` ledger recorded in SQLite `user_version`; refuses a database newer than `SCHEMA_VERSION`). `_migrate()` additively rebuilds a stale `outreach_drafts` in place when a marker column is missing (`follow_up_of`, `purpose`, `_ANALYSIS_MARKER_COLUMN = "analysis_json"`); the check-and-rebuild runs under `BEGIN IMMEDIATE` so concurrent initializers serialize, and `outreach_permissions` / `contacts` / `contact_discoveries` are created by `CREATE TABLE IF NOT EXISTS`.
+- `schema.py` — `SCHEMA_SQL` defining tables `businesses`, `locations`, `sources`, `signals`, `lead_scores`, `opportunities`, `research_outcomes`, `contacts`, `contact_discoveries` plus indexes, and the outreach tables `outreach_campaigns`, `outreach_drafts`, `outreach_outcomes`, `outreach_suppression`, `outreach_permissions`, `outreach_send_attempts`, `outreach_audit`; `SCHEMA_VERSION = 7` (v3 adds `outreach_permissions` and `outreach_drafts.purpose`; v4 adds `contacts` / `contact_discoveries`; v5 adds `outreach_drafts.analysis_json`; v6 adds `outreach_drafts.approved_content_hash`; v7 adds `outreach_outcomes` for the manual meeting/outcome trail).
+- `db.py` — `Database` (sqlite3 with `Row` factory, `PRAGMA foreign_keys=ON`, idempotent `initialize()`, and a `schema_version` ledger recorded in SQLite `user_version`; refuses a database newer than `SCHEMA_VERSION`). `_migrate()` additively rebuilds a stale `outreach_drafts` in place when a marker column is missing (`follow_up_of`, `purpose`, `analysis_json`, `approved_content_hash`); the check-and-rebuild runs under `BEGIN IMMEDIATE` so concurrent initializers serialize, and `outreach_permissions` / `contacts` / `contact_discoveries` / `outreach_outcomes` are created by `CREATE TABLE IF NOT EXISTS`.
 - `dedup.py` — `normalize_name/normalize_domain/normalize_phone/phone_last10/normalize_address`, `match_keys(business)`, `find_existing_id(connection, keys)`.
 - `repository.py` — `Repository`, `utc_now()`, and row mappers; `upsert_business` and all reads/writes use parameterized SQL. Contact access: `upsert_contact` (dedup/merge by identity key), `get_contact`, `contacts_for`, `contact_for_email`, `record_contact_run`, `latest_contact_run`.
 
@@ -68,6 +68,7 @@ environment variables. Override path can be passed per loader.
 **Key files**:
 - `base.py` — `DiscoveryRequest`, `DiscoveredBusiness`, `DiscoveryProvider` (Protocol), `to_business`, `ingest_discovered(...)`.
 - `registry.py` — `known_providers()`, `get_provider(name, settings=None)`; built-ins `overpass`, `fixture`.
+- `selection.py` — `DiscoverySelection`, `resolve_selection(provider=, fixture=, configured_fixture=)`; the single provider/fixture validation shared by the CLI and the dashboard, so explicit unknown/conflicting selections and unusable fixture files fail identically on both surfaces.
 - `overpass.py` — `OverpassProvider`, `resolve_area`, `build_overpass_query`, `parse_overpass`, clustering + haversine helpers. Nominatim + Overpass, retries 408/429/502/503/504.
 - `fixture.py` — `FixtureProvider` for offline/deterministic runs.
 - `classification.py` — `classify_osm_tags`, `is_retail`, `classify_business_type`, `classification_tags`; tunable via `categories.json`.
@@ -145,6 +146,30 @@ package tier.
 
 ---
 
+## app.profile — Derived evidence profile
+
+**Purpose**: Present one business as a structured profile without adding tables
+or fetching anything. Every field is classified `VERIFIED`, `INFERRED` or
+`UNKNOWN`; a field with no recorded value stays empty and is listed in `gaps`.
+No value is ever invented or upgraded, and each populated field carries its
+source, evidence and an `observed_at` timestamp taken from the stored record.
+
+**Location**: `app/profile.py`
+
+**Exports**:
+- `BusinessProfile`, `ProfileField`, `build_business_profile(repository, business_id)`.
+
+**Coverage**: identity/contact fields from `businesses`, location count,
+booking channel and page features (`appointment_model`, `staff_public`,
+`services_public`, `hours_public`) from recorded signals, named decision maker
+and verified contact e-mail from `contacts`, and the latest research outcome.
+Contact confidence is reduced to the contact's e-mail status, so an unchecked
+address is `UNKNOWN` here.
+
+**Dependencies**: `app.models`, `app.database`.
+
+---
+
 ## app.exporters — Operator output
 
 **Purpose**: Turn stored leads into rows and write files.
@@ -203,15 +228,16 @@ recipients are always operator-supplied.
 **Location**: `app/outreach/`
 
 **Key files**:
-- `models.py` — enums `EligibilityStatus`, `CampaignStatus`, `DraftStatus` (`DRAFT`, `APPROVED`, `REJECTED`, `QUEUED`, `SENT`, `REPLIED`, `BOUNCED`, `FAILED`, `SUPPRESSED`), `SendStatus`, `MessagePurpose` (`MARKETING` / `TRANSACTIONAL`; conservative `MARKETING` default), `PermissionBasis` (`CONSENT`, `INBOUND_REQUEST`, `EXISTING_CUSTOMER`, `CONTRACT`), `PermissionStatus` (`ACTIVE` / `WITHDRAWN`); dataclasses `Weakness`, `ProspectAssessment`, `Campaign`, `Draft` (incl. `edited_at`/`queued_at`/`replied_at`/`bounced_at`, `purpose`, `recipient_source` and `analysis` — the grounded sales strategy/analysis metadata persisted to `outreach_drafts.analysis_json`), `PermissionRecord`, `SuppressionEntry`, `SendAttempt`, `AuditEvent`.
+- `models.py` — enums `EligibilityStatus`, `CampaignStatus`, `DraftStatus` (`DRAFT`, `APPROVED`, `REJECTED`, `QUEUED`, `SENT`, `REPLIED`, `BOUNCED`, `FAILED`, `SUPPRESSED`), `SendStatus`, `MessagePurpose` (`MARKETING` / `TRANSACTIONAL`; conservative `MARKETING` default), `PermissionBasis` (`CONSENT`, `INBOUND_REQUEST`, `EXISTING_CUSTOMER`, `CONTRACT`), `PermissionStatus` (`ACTIVE` / `WITHDRAWN`), `AttendanceStatus` (`UNKNOWN`/`ATTENDED`/`NO_SHOW`), `ConversionStatus` (`UNKNOWN`/`CONVERTED`/`NOT_CONVERTED`); dataclasses `Weakness`, `ProspectAssessment`, `Campaign`, `Draft` (incl. `edited_at`/`queued_at`/`replied_at`/`bounced_at`, `purpose`, `recipient_source`, `approved_content_hash` and `analysis` — the grounded sales strategy/analysis metadata persisted to `outreach_drafts.analysis_json`), `DraftOutcome` (manual booking/attendance/conversion with `booked`/`stage`), `PermissionRecord`, `SuppressionEntry`, `SendAttempt`, `AuditEvent`.
 - `eligibility.py` — `find_weaknesses(...)`, `assess_prospect(...)`, `summarize(...)`; weaknesses only restate stored signals (never invented).
 - `drafting.py` — `EmailDrafter` (OpenAI-compatible; local Ollama by default; off unless AI enabled), `render_template_draft` (deterministic offline), `validate_draft`, `ValidationResult`, `DraftContent`; blocks banned phrases, placeholders and ungrounded numeric claims. AI confidence capped at `INFERRED`.
 - `compliance.py` — `normalize_email`, `is_valid_email`, `build_unsubscribe_url`, `validate_unsubscribe_url`, `render_footer`, `append_footer`, `check_compliance`, `footer_signature_text`; footer (postal address + signed unsubscribe link) appended at send time. `build_unsubscribe_url` signs a per-recipient, expiring token and refuses to emit anything (returns `""`) unless a *public* **HTTPS** base URL and a signing secret are configured — so `check_compliance` blocks the send instead of emitting the old non-functional `mailto:unsubscribe@localhost` fallback or a plaintext-`http:` link. `validate_unsubscribe_url` rejects placeholders, `mailto:`, non-`https` schemes (including plaintext `http:`), and loopback hosts.
 - `tokens.py` — `sign_unsubscribe_token(...)`, `parse_unsubscribe_token(token, secret, now=...)`, `unsubscribe_email_digest(secret, email)`, `UnsubscribeClaims`, `MAX_TOKEN_CHARS`; an HMAC-SHA256, size-bounded, constant-time-verified `v1.<payload>.<signature>` capability binding a keyed address digest (`h`), the draft id (`d`), purpose (`p`) and expiry (`x`). The URL carries **no recipient address**: `handlers/unsubscribe.py` resolves the address from the draft and re-derives the digest (constant-time compare). Fails closed (missing secret, malformed structure, bad signature, wrong types/unknown purpose, expiry).
 - `permissions.py` — `permission_evidence_problem(...)`, `MIN_EVIDENCE_CHARS`; permission-evidence quality check (a recognized basis plus a substantive evidence reference, its source, and the recording operator; a bare recipient address is rejected). Fails closed; the send-time enforcement lives in `service.py`.
+- `integrity.py` — `draft_content_fingerprint(draft)`; SHA-256 over the canonical normalized recipient, subject, body and purpose. Approval stores it in `Draft.approved_content_hash`; the send preflight recomputes it and fails closed on a missing or stale value, so an approved draft can never send after an edit/regenerate/recipient/purpose change.
 - `providers.py` — `OutgoingMessage`, `SendResult` (with `retryable`), `EmailProvider` (ABC), `FakeEmailProvider` (default, no network), `SmtpEmailProvider` (STARTTLS with a verifying `ssl.create_default_context()` — server certificate and hostname are checked; classifies transient vs permanent failures; never logs body/credentials), `build_provider(settings)`.
-- `store.py` — `OutreachStore`; parameterized SQL over the `outreach_*` tables (`update_draft_content`, `update_draft_recipient`, `queue_campaign`, `has_sent_attempt`, `count_sent_hour`, multi-status `list_drafts`, `upsert_draft` (persists `analysis_json`), plus permission CRUD `record_permission`, `get_permission`, `get_active_permission`, `withdraw_permission`, `list_permissions`). `_RECIPIENT_TERMINAL_STATUSES` (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`): `update_draft_recipient` invalidates approval (resets to `DRAFT`, clears `approved_at`) whenever the address actually changes on a **non-terminal** draft — approval is bound to the exact recipient + subject + body — while terminal drafts keep their status/approval so a send is never replayed through a recipient edit; re-importing the same address is a no-op.
-- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `import_recipient`, `record_permission`, `withdraw_permission`, `permission_active`, `has_marketing_permission`, `suppress_recipient`, `process_unsubscribe` (with `UnsubscribeResult`), `compose_outgoing`, `send_campaign`. `generate_drafts` pre-fills recipients from contact discovery via `_discovered_recipient` (`contacts.roles.rank_contacts` order — only a named, `VERIFIED` address is auto-used; `INFERRED` must be set explicitly by the operator; `UNKNOWN`/`INVALID` never). `import_recipient` validates the address, refuses an address recorded `INVALID` by contact discovery (when a repository is supplied) outright, and records a `recipient_imported` audit entry carrying `approval_invalidated`.
+- `store.py` — `OutreachStore`; parameterized SQL over the `outreach_*` tables (`update_draft_content`, `update_draft_recipient`, `queue_campaign`, `has_sent_attempt`, `count_sent_hour`, multi-status `list_drafts`, `upsert_draft` (persists `analysis_json` and `approved_content_hash`), plus permission CRUD `record_permission`, `get_permission`, `get_active_permission`, `withdraw_permission`, `list_permissions`, and outcome CRUD `get_outcome`, `upsert_outcome`, `list_outcomes`). `_RECIPIENT_TERMINAL_STATUSES` (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`): `update_draft_recipient` invalidates approval (resets to `DRAFT`, clears `approved_at` and `approved_content_hash`) whenever the address actually changes on a **non-terminal** draft — approval is bound to the exact recipient + subject + body + purpose — while terminal drafts keep their status/approval so a send is never replayed through a recipient edit; re-importing the same address is a no-op.
+- `service.py` — orchestration: `assess`, `create_campaign`, `approve_campaign`, `set_campaign_status`, `queue_campaign`, `generate_drafts`, `edit_draft`, `regenerate_draft`, `approve_draft`, `reject_draft`, `bulk_review`, `mark_replied`, `mark_bounced`, `record_booking`, `record_attendance`, `record_conversion`, `import_recipient`, `record_permission`, `withdraw_permission`, `permission_active`, `has_marketing_permission`, `suppress_recipient`, `process_unsubscribe` (with `UnsubscribeResult`), `compose_outgoing`, `send_campaign`. `generate_drafts` pre-fills recipients from contact discovery via `_discovered_recipient` (`contacts.roles.rank_contacts` order — only a named, `VERIFIED` address is auto-used; `INFERRED` must be set explicitly by the operator; `UNKNOWN`/`INVALID` never). `import_recipient` validates the address, refuses an address recorded `INVALID` by contact discovery (when a repository is supplied) outright, and records a `recipient_imported` audit entry carrying `approval_invalidated`.
 
 **Send gating** (`send_campaign`): campaign exists → approved → not
 `PAUSED`/`CANCELLED`/`COMPLETED` → outside quiet hours → `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true`
@@ -226,14 +252,18 @@ is recorded in `outreach_send_attempts`; sent drafts marked `SENT`,
 duplicates/terminal drafts recorded as `SKIPPED` (idempotent re-send).
 
 **Lifecycle**: drafts can be edited or regenerated (both revalidate and return
-to `DRAFT`, clearing approval); changing a non-terminal draft's recipient also
-resets it to `DRAFT` (approval binding, see `store.py`); reviewed in bulk;
-approved drafts queued; `SENT` drafts marked `REPLIED`/`BOUNCED` (terminal,
-suppresses the address). `outreach_drafts` gained
+to `DRAFT`, clearing approval and its fingerprint); changing a non-terminal
+draft's recipient or purpose also resets it to `DRAFT` (approval binding, see
+`store.py`); reviewed in bulk; approved drafts queued; `SENT` drafts marked
+`REPLIED`/`BOUNCED` (terminal, suppresses the address). A `SENT`/`REPLIED` draft
+can additionally carry one manually recorded outcome row
+(`outreach_outcomes`) with ordered booking → attendance → conversion steps; this
+is operator-entered evidence only, never inferred from a send/open, and
+`UNKNOWN` means not recorded. `outreach_drafts` gained
 `edited_at`/`queued_at`/`replied_at`/`bounced_at`,
-`step`/`follow_up_of`/`due_at`, `purpose` and `analysis_json`;
-`Database._migrate()` upgrades pre-existing databases in place (additive
-rebuild, idempotent).
+`step`/`follow_up_of`/`due_at`, `purpose`, `analysis_json` and
+`approved_content_hash`; `Database._migrate()` upgrades pre-existing databases
+in place (additive rebuild/table creation, idempotent).
 
 **Grounded sales + contact integration**: the `app.sales` path (separate
 dashboard endpoint, see `app.sales` below) persists drafts through this same

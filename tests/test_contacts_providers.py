@@ -7,6 +7,8 @@ provider is given a stub HTTP session.
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from app.config.settings import Settings
@@ -127,6 +129,33 @@ def test_website_provider_notes_partial_page_failures() -> None:
     result = provider.discover(_business())
     assert result.reason == "ok"
     assert any("not fetched" in note for note in result.notes)
+
+
+def test_website_provider_counts_rejections_without_logging_addresses(
+    caplog,
+) -> None:
+    fetcher = StubFetcher(
+        StubOutcome(
+            [
+                StubPage(
+                    "https://sibling-chain.example/locations",
+                    "Chandler, AZ 2780 W Chandler Blvd chandler@sibling-chain.com\n",
+                )
+            ]
+        )
+    )
+    provider = WebsiteContactProvider(_settings(), fetcher=fetcher)
+    with caplog.at_level(logging.INFO):
+        result = provider.discover(_business(city="Austin"))
+
+    assert result.reason == "ok"
+    assert result.contacts == ()
+    assert result.rejected == 1
+    assert result.rejected_by_reason == {"insufficient_attribution": 1}
+    assert any("rejected" in note for note in result.notes)
+    # Counts only: the rejected address itself is never written to logs.
+    assert "rejected" in caplog.text
+    assert "chandler@sibling-chain.com" not in caplog.text
 
 
 def test_website_provider_pattern_inference_is_off_by_default() -> None:

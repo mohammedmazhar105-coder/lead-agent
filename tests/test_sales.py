@@ -419,6 +419,135 @@ def test_unknown_observation_restated_as_fact_is_rejected() -> None:
     assert any("UNKNOWN claim as if it were a fact" in p for p in problems)
 
 
+# --- personalization, CTA and claim validation -------------------------
+
+_VALID_BODY = (
+    "Hi Jane,\n\n"
+    "I had a quick look at Glow Med Spa, where the site asks clients to call to "
+    "book. If I have read that right, that can mean enquiries outside opening "
+    "hours go unanswered. OppleAI provides an online booking flow for "
+    "appointment-based businesses. Would you be open to a short 15-minute call?\n\n"
+    "No problem at all if not."
+)
+
+
+def _draft(
+    body: str, subject: str = "A quick idea for Glow Med Spa"
+) -> SalesDraft:
+    analysis = SalesAnalysis(
+        subject=subject,
+        body=body,
+        observation="x",
+        problem="y",
+        capability="z",
+        evidence_keys=("call_to_book",),
+        principle_keys=(),
+        unresolved=(),
+    )
+    return SalesDraft(
+        subject=subject,
+        body=body,
+        model="fake",
+        confidence=Confidence.INFERRED,
+        analysis=analysis,
+    )
+
+
+def test_complete_personalised_draft_passes() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    assert validate_sales_draft(_draft(_VALID_BODY), brief=brief) == ()
+
+
+def test_placeholder_text_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    body = _VALID_BODY.replace("Hi Jane,", "Hi [First Name],")
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("placeholder" in p for p in problems)
+
+
+def test_missing_greeting_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    body = _VALID_BODY.replace("Hi Jane,\n\n", "")
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("open with a greeting" in p for p in problems)
+
+
+def test_named_recipient_must_be_greeted_by_name() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    body = _VALID_BODY.replace("Hi Jane,", "Hello,")
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("named recipient" in p and "Jane" in p for p in problems)
+
+
+def test_missing_call_to_action_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    body = _VALID_BODY.replace(
+        "Would you be open to a short 15-minute call?", "I hope this is useful."
+    )
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("call to action" in p for p in problems)
+
+
+def test_generic_subject_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    problems = validate_sales_draft(
+        _draft(_VALID_BODY, subject="Quick question"), brief=brief
+    )
+    assert any("not personalised" in p for p in problems)
+
+
+def test_repeated_sentence_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    repeated = (
+        "That can mean enquiries outside opening hours go unanswered. "
+        "That can mean enquiries outside opening hours go unanswered."
+    )
+    body = _VALID_BODY.replace(
+        "If I have read that right, that can mean enquiries outside opening "
+        "hours go unanswered.",
+        repeated,
+    )
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("repeats a sentence" in p for p in problems)
+
+
+def test_subject_equal_to_body_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    problems = validate_sales_draft(_draft(_VALID_BODY, subject=_VALID_BODY), brief=brief)
+    assert any("identical" in p for p in problems)
+
+
+def test_unsupported_money_claim_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    body = _VALID_BODY.replace(
+        "Would you be open to a short 15-minute call?",
+        "Most clinics lose $5,000 a month. Would you be open to a short 15-minute call?",
+    )
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("unsupported money claim" in p and "$5,000" in p for p in problems)
+
+
+def test_unsupported_percentage_claim_is_rejected() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    body = _VALID_BODY.replace(
+        "Would you be open to a short 15-minute call?",
+        "This lifts bookings by 40%. Would you be open to a short 15-minute call?",
+    )
+    problems = validate_sales_draft(_draft(body), brief=brief)
+    assert any("unsupported percentage claim" in p and "40%" in p for p in problems)
+
+
+def test_recorded_number_is_not_flagged() -> None:
+    brief = build_sales_brief(_business(), (_signal(),), (), [_contact()], lead_score=70)
+    allowed = "The site states response times improved by 40%."
+    body = _VALID_BODY.replace(
+        "Would you be open to a short 15-minute call?",
+        "The site states response times improved by 40%. Would you be open to a short call?",
+    )
+    problems = validate_sales_draft(_draft(body), brief=brief, allowed_text=allowed)
+    assert not any("unsupported percentage" in p for p in problems)
+
+
 # --- structured analysis validation ------------------------------------
 
 

@@ -20,11 +20,12 @@ business lead score.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 from app.config.settings import Settings
 from app.contacts.base import ContactDiscoveryResult, ContactProvider
+from app.contacts.extract import rejection_note
 from app.contacts.registry import get_contact_provider
 from app.contacts.website import WebsiteContactProvider
 from app.database.repository import Repository, utc_now
@@ -65,6 +66,8 @@ class ContactDiscoveryOutcome:
     emails_found: int = 0
     notes: tuple[str, ...] = ()
     summary: ContactSummary | None = None
+    rejected: int = 0
+    rejected_by_reason: dict[str, int] = field(default_factory=dict)
 
 
 def _parse_ts(value: str) -> datetime | None:
@@ -239,6 +242,15 @@ def discover_contacts(
         notes.extend(result.notes)
 
     reason = _run_reason(results)
+    rejected = sum(result.rejected for result in results)
+    rejected_by_reason: dict[str, int] = {}
+    for result in results:
+        for rejected_reason, count in result.rejected_by_reason.items():
+            rejected_by_reason[rejected_reason] = (
+                rejected_by_reason.get(rejected_reason, 0) + count
+            )
+    if rejected:
+        notes.append(rejection_note(rejected_by_reason))
     stored = repository.contacts_for(business_id)
     emails_found = sum(
         1
@@ -283,6 +295,8 @@ def discover_contacts(
         summary=summarize_contacts(
             stored, run, freshness_seconds=settings.contacts_freshness_seconds, now=now_dt
         ),
+        rejected=rejected,
+        rejected_by_reason=rejected_by_reason,
     )
 
 

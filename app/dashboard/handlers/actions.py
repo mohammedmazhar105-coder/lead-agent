@@ -35,6 +35,23 @@ def _json_object(request: Request) -> dict[str, Any] | Response:
     return payload
 
 
+def _submit(
+    app: DashboardApp, job_type: str, params: dict[str, Any]
+) -> Any | Response:
+    """Start a job, or explain why this dashboard may not.
+
+    Job execution is owned by the process holding the jobs-database lock
+    (see :mod:`app.dashboard.jobs.store`). A second dashboard refuses rather
+    than running the same work concurrently.
+    """
+    try:
+        return app.runner.submit(job_type, params)
+    except RuntimeError as exc:
+        return Response.error(409, str(exc))
+    except ValueError as exc:
+        return Response.error(400, str(exc))
+
+
 def _int_ids(raw: Any) -> list[int]:
     if not isinstance(raw, list):
         return []
@@ -103,7 +120,9 @@ def discovery(app: DashboardApp) -> Handler:
         if selection.fixture:
             params["fixture"] = selection.fixture
 
-        job = app.runner.submit("discover", params)
+        job = _submit(app, "discover", params)
+        if isinstance(job, Response):
+            return job
         return Response.json({"job": job}, status=202)
 
     return handler
@@ -120,7 +139,9 @@ def _bulk_job(app: DashboardApp, job_type: str, *, allow_ai: bool = False) -> Ha
         if allow_ai:
             params["use_ai"] = bool(payload.get("use_ai", False))
             params["small"] = bool(payload.get("small", False))
-        job = app.runner.submit(job_type, params)
+        job = _submit(app, job_type, params)
+        if isinstance(job, Response):
+            return job
         return Response.json({"job": job}, status=202)
 
     return handler
@@ -152,7 +173,8 @@ def analyze_one(app: DashboardApp) -> Handler:
             return payload
         use_ai = bool(payload.get("use_ai", False))
         if use_ai:
-            job = app.runner.submit(
+            job = _submit(
+                app,
                 "analyze",
                 {
                     "scope": "ids",
@@ -161,6 +183,8 @@ def analyze_one(app: DashboardApp) -> Handler:
                     "small": bool(payload.get("small", False)),
                 },
             )
+            if isinstance(job, Response):
+                return job
             return Response.json({"job": job}, status=202)
         with app.open_engine() as repository:
             if repository.get_business(business_id) is None:
@@ -184,7 +208,9 @@ def contacts_bulk(app: DashboardApp) -> Handler:
         if isinstance(params, Response):
             return params
         params["force"] = bool(payload.get("force", False))
-        job = app.runner.submit("contacts", params)
+        job = _submit(app, "contacts", params)
+        if isinstance(job, Response):
+            return job
         return Response.json({"job": job}, status=202)
 
     return handler
@@ -207,10 +233,13 @@ def contacts_one(app: DashboardApp) -> Handler:
         # A manual recheck is explicit: it forces a fresh search unless the
         # caller deliberately opts out of forcing.
         force = bool(payload.get("force", True))
-        job = app.runner.submit(
+        job = _submit(
+            app,
             "contacts",
             {"scope": "ids", "business_ids": [business_id], "force": force},
         )
+        if isinstance(job, Response):
+            return job
         return Response.json({"job": job}, status=202)
 
     return handler

@@ -13,7 +13,11 @@ from typing import Any
 
 from app.config.settings import Settings
 from app.contacts.base import ContactDiscoveryResult
-from app.contacts.extract import apply_pattern_inference, extract_contacts
+from app.contacts.extract import (
+    apply_pattern_inference,
+    extract_contacts_with_report,
+    rejection_note,
+)
 from app.database.dedup import normalize_domain
 from app.models import Business, Contact
 
@@ -65,7 +69,8 @@ class WebsiteContactProvider:
                 detail=detail,
             )
 
-        candidates = extract_contacts(pages, business)
+        report = extract_contacts_with_report(pages, business)
+        candidates = list(report.candidates)
         if self.settings.contacts_pattern_inference:
             candidates = apply_pattern_inference(
                 candidates, domain=normalize_domain(business.website)
@@ -88,20 +93,31 @@ class WebsiteContactProvider:
             for candidate in candidates
         )
 
-        notes: tuple[str, ...] = ()
+        notes: list[str] = []
+        if report.rejected:
+            # Counts only: rejected addresses never reach logs or contacts.
+            notes.append(rejection_note(report.rejected_by_reason))
+            logger.info(
+                "contact extraction rejected business=%s count=%s reasons=%s",
+                business.id,
+                report.rejected,
+                dict(report.rejected_by_reason),
+            )
         if outcome.failures:
             first = sorted({detail for _, detail in outcome.failures if detail})
-            notes = (
+            notes.append(
                 f"{len(outcome.failures)} page(s) not fetched: {first[0][:200]}"
                 if first
-                else f"{len(outcome.failures)} page(s) not fetched",
+                else f"{len(outcome.failures)} page(s) not fetched"
             )
         return ContactDiscoveryResult(
             provider=self.name,
             contacts=contacts,
             pages_fetched=len(pages),
             reason="ok",
-            notes=notes,
+            notes=tuple(notes),
+            rejected=report.rejected,
+            rejected_by_reason=dict(report.rejected_by_reason),
         )
 
 

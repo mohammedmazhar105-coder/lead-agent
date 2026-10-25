@@ -15,17 +15,21 @@ path is hard-disabled unless explicitly enabled and each campaign approved (see
 `app/outreach/`).
 
 For a visual render of this system see the finalized Archify artifact at
-`.archify/architecture-lead-agent-20261016-190834/lead-agent-architecture.html`
+`.archify/architecture-lead-agent-20261025-155846/lead-agent-architecture.html`
 (local, gitignored generated output — refresh it together with these codemaps
 via `/update-codemaps`, per `docs/TOOLING.md`).
 
-> **Render status (2026-10-22):** the HTML render above was generated before the
-> `app/contacts/` and `app/sales/` integration and does not yet show them; the
-> prose below is current. Regenerate the render with the documented flow in
-> `docs/TOOLING.md` once the sales/contacts work is committed — the Archify
-> repository-evidence gate validates cited line ranges against the
-> **committed bytes at the pinned revision**, so an honest, validated render for
-> the new packages requires them to exist at a revision first.
+> **Render status (2026-10-25):** this render is pinned to revision
+> `525bc8b` and includes `app/contacts/` and `app/sales/` alongside the
+> discovery/research/scoring/analysis pipeline, outreach, permissions and the
+> dashboard, plus the OpenCode V2 plugin layout (`.opencode/index.ts`, `.opencode/plugins/ecc-hooks.ts`). Gates: `validate` pass (0 errors), `finalize` pass
+> (`validate`/`deliver`/`check`/`browser-check`), `browser-check` pass with
+> `provenance: current` for light theme at 1440×900, 1600×1000, 1920×1080 and
+> 2048×1320, plus dark theme at 1440×900 and 2048×1320. Remaining advisories are
+> `label-route-clearance` warnings and the crossing/detour hints
+> (`visualReviewRecommendation`) — cosmetic density, not gate
+> failures. Screenshots for the human perceptual review are in
+> `.archify/architecture-lead-agent-20261025-155846/visual/`.
 
 ## System Shape
 
@@ -66,6 +70,7 @@ pipeline.
 | Opportunities | `app/opportunities/` | Rules engine, optional local AI analysis, grounding validation, package selection |
 | Contact discovery | `app/contacts/` | Decision-makers + publicly published emails from the business's own site (reuses the research fetcher — SSRF/robots unchanged) plus an opt-in external provider; `VERIFIED` means observed publication; never triggers sending |
 | Sales intelligence | `app/sales/` | Evidence-grounded, psychology-aware sales briefs and drafts selected from a guarded principle catalog; drafts persist through the existing `OutreachStore` review/approval gates with their analysis metadata (`outreach_drafts.analysis_json`) |
+| Profile view | `app/profile.py` | Read-only, evidence-classified business profile derived from existing tables; unknown fields stay gaps with no invented values |
 | Exporters | `app/exporters/` | Build lead rows and write CSV/JSON |
 | Outreach | `app/outreach/` | Draft-first email outreach: evidence-backed assessment, template/local-AI drafting, compliance footer with a signed unsubscribe link, token-verified public opt-out intake, recorded-permission (consent) gate, gated + audited sending (dashboard-facing) |
 | Contracts | `app/models.py` | Shared dataclasses and enums (Confidence, SignalCategory, Business, …) |

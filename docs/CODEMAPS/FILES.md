@@ -15,7 +15,8 @@ lead-agent/
 ├── data/                    # SQLite DB + user output (NEVER modify)
 ├── docs/                    # Reports + CODEMAPS
 ├── skills/                  # ECC skills (not imported by app)
-└── .opencode/               # opencode config, agents, commands, plugins
+├── .agents/                 # Archify skill/CLI (local tooling)
+└── .opencode/               # opencode config, agents, commands, plugins (V2 API)
 ```
 
 ## app/
@@ -24,6 +25,7 @@ lead-agent/
 app/
 ├── __init__.py
 ├── models.py                # Enums + dataclasses shared across layers
+├── profile.py               # build_business_profile(): read-only, evidence-classified view over existing rows
 ├── logging_utils.py         # configure_logging(), get_logger()
 ├── cli/
 │   ├── __init__.py
@@ -73,7 +75,7 @@ app/
 │       └── signal_rules.json    # Regex extraction rules
 ├── database/
 │   ├── __init__.py
-│   ├── schema.py            # SCHEMA_SQL (9 engine tables + 6 outreach tables + indexes; SCHEMA_VERSION=5)
+│   ├── schema.py            # SCHEMA_SQL (9 engine tables + 7 outreach tables + indexes; SCHEMA_VERSION=7)
 │   ├── db.py                # Database (connect, foreign_keys, initialize, schema_version ledger)
 │   ├── dedup.py             # Normalizers + match_keys + find_existing_id
 │   └── repository.py        # Repository (parameterized SQL), row mappers
@@ -81,6 +83,7 @@ app/
 │   ├── __init__.py
 │   ├── base.py              # DiscoveryRequest/DiscoveredBusiness/Protocol + ingest_discovered
 │   ├── registry.py          # known_providers(), get_provider()
+│   ├── selection.py         # resolve_selection() — shared provider/fixture validation
 │   ├── overpass.py          # OverpassProvider (Nominatim + Overpass, retries)
 │   ├── fixture.py           # FixtureProvider (offline)
 │   └── classification.py    # OSM tag → category classification
@@ -117,22 +120,24 @@ app/
 │   ├── roles.py             # role tiers, effective_tier, rank_contacts
 │   └── service.py           # discover_contacts() + freshness + summarize_contacts()
 ├── outreach/                # Draft-first email outreach (opt-in, dashboard-facing)
-    ├── __init__.py
-    ├── models.py            # enums + dataclasses (Campaign, Draft, assessment...)
-    ├── eligibility.py       # find_weaknesses(), assess_prospect(), summarize()
-    ├── drafting.py          # EmailDrafter, render_template_draft(), validate_draft()
-    ├── compliance.py        # footer, signed unsubscribe URL, normalize_email, check_compliance()
-    ├── tokens.py            # sign/parse unsubscribe tokens + keyed email digest (HMAC-SHA256, no PII in URL)
-    ├── permissions.py       # permission-evidence validation (consent, fails closed)
-    ├── providers.py         # Fake/SmtpEmailProvider, build_provider()
-    ├── store.py             # OutreachStore (parameterized outreach_* SQL; analysis_json; approval binding)
-    └── service.py           # assess/campaigns/drafting/review/lifecycle/send + process_unsubscribe()
+│   ├── __init__.py
+│   ├── models.py            # enums + dataclasses (Campaign, Draft, assessment...)
+│   ├── eligibility.py       # find_weaknesses(), assess_prospect(), summarize()
+│   ├── drafting.py          # EmailDrafter, render_template_draft(), validate_draft()
+│   ├── compliance.py        # footer, signed unsubscribe URL, normalize_email, check_compliance()
+│   ├── tokens.py            # sign/parse unsubscribe tokens + keyed email digest (HMAC-SHA256, no PII in URL)
+│   ├── permissions.py       # permission-evidence validation (consent, fails closed)
+│   ├── integrity.py         # exact-version SHA-256 approval fingerprint
+│   ├── providers.py         # Fake/SmtpEmailProvider, build_provider()
+│   ├── store.py             # OutreachStore (parameterized outreach_* SQL; analysis_json; approval binding; outcomes)
+│   └── service.py           # assess/campaigns/drafting/review/lifecycle/send/outcomes + process_unsubscribe()
 └── sales/                   # Grounded, psychology-aware sales engine (persists via outreach gates)
     ├── __init__.py
     ├── strategy.py          # SalesBrief: OBSERVED/INFERRED/UNKNOWN claims + EvidenceRef + recipient semantics
     ├── principles.py        # PRINCIPLES catalog (guarded scarcity/social_proof), select_principles()
     ├── analysis.py          # SalesAnalysis + validate_analysis (closed schema, real evidence keys)
     ├── drafter.py           # SalesDrafter + validate_sales_draft (banned phrases/word budget/URL allowlist)
+    ├── evaluation.py        # deterministic six-dimension draft-review rubric (not an outcome claim)
     └── service.py           # build_brief_for_business(), generate_sales_drafts() via OutreachStore
 ```
 
@@ -152,10 +157,14 @@ tests/
 ├── test_opportunities.py
 ├── test_outreach.py             # eligibility/drafting/providers/compliance
 ├── test_outreach_lifecycle.py   # edit/regen/bulk/queue/status/reply/bounce + send gates
+├── test_outreach_followups.py   # follow-up scheduling/state transitions
 ├── test_outreach_permissions.py # permission record/withdraw/evidence + send gate
 ├── test_outreach_service.py     # store + send/approve/suppression/audit flows
 ├── test_outreach_unsubscribe.py # signed-token + opt-out (suppress/withdraw/cancel) tests
+├── test_outreach_approval_integrity.py  # exact-version fingerprint lifecycle + send-time failure
+├── test_outreach_outcomes.py    # manual booking/attendance/conversion order + no-outcome-on-send
 ├── test_overpass.py
+├── test_profile.py              # derived evidence profile (confidence/gaps/provenance)
 ├── test_research.py
 ├── test_scoring.py
 ├── test_scoring_reachability.py
@@ -168,7 +177,14 @@ tests/
 ├── test_opportunities_ai_validation.py  # shared AI transport (fetch_ai_json/budget/cache/local rules)
 ├── test_outreach_contacts.py      # contact prefill (VERIFIED-only) + INVALID refusal + approval invalidation
 ├── test_sales.py                  # brief/principles/analysis/drafter/service (grounding + honesty gates)
-├── test_sales_migration.py        # v4→v5 additive outreach_drafts rebuild (analysis_json marker)
+├── test_sales_evaluation.py       # deterministic six-dimension draft-review rubric
+├── test_sales_migration.py        # v4→v7 additive outreach_drafts/outcome migrations
+├── test_migration_concurrency.py  # BEGIN IMMEDIATE serialization of concurrent migrations
+├── test_codemap_refresh.py        # codemap/Archify doc-drift guard
+├── test_codemaps_workflow.py      # verify-codemaps + staleness scripts
+├── test_mcp_config.py             # MCP server/security config pins
+├── test_opencode_plugin_v2.py     # OpenCode V2 plugin/tool contract
+├── test_project_policy.py         # denied-skill policy + invariants guard
 ├── dashboard/                   # dashboard unit + HTTP integration tests
 │   ├── conftest.py
 │   ├── test_api.py  test_config.py  test_http.py  test_jobs.py
@@ -176,10 +192,12 @@ tests/
 │   ├── test_server.py  test_services.py  test_static.py
 │   ├── test_contacts_api.py       # /api/contacts + /api/businesses/{id}/contacts (job submission, CSRF)
 │   ├── test_outreach_api.py     # outreach API integration tests
+│   ├── test_outreach_spa.py     # SPA route/sidebar contract
 │   ├── test_sales_api.py        # POST sales-drafts endpoint (grounded drafts, never sends)
 │   ├── test_outreach_permissions_api.py  # permission endpoints + CSRF tests
 │   └── test_outreach_unsubscribe_api.py  # public /unsubscribe/{token} endpoint tests
 └── e2e/                         # Playwright browser tests
+    ├── __init__.py
     ├── conftest.py
     └── test_dashboard_e2e.py
 ```
@@ -192,6 +210,7 @@ Run with `.\.venv\Scripts\python.exe -m pytest` (config in `pyproject.toml`,
 | File | Why it matters |
 |------|----------------|
 | `app/research/fetcher.py` | SSRF protections + robots.txt — security-critical |
+| `app/profile.py` | Read-only profile view; never invents values, `UNKNOWN` stays a gap, timestamps from recorded evidence |
 | `app/opportunities/grounding.py` | Enforces evidence grounding; no invented facts |
 | `app/opportunities/ai.py` | Optional AI boundary; shared `fetch_ai_json` transport (local-only, budget, cache); capped at `INFERRED` |
 | `app/sales/drafter.py` | Sales-draft honesty checks (banned phrases, word budget, URL allowlist, UNKNOWN-as-fact) — do not weaken |

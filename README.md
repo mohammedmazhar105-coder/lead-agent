@@ -152,7 +152,56 @@ Behaviour and security:
   explicitly-approved workflow (see below).
 
 See `docs/dashboard/ARCHITECTURE.md` for the full design (routing, security model,
-API surface, job model).
+API surface, job model). The default URL is <http://127.0.0.1:8765/>; pass
+`--host`/`--port` to change it (a non-loopback bind requires a password).
+
+### Operations and troubleshooting
+
+- **Backup before maintenance.** Stop the dashboard, then copy the engine
+  database (`LEAD_AGENT_DB_PATH`, default under `data/`) and
+  `data/dashboard/jobs.db`. Do not copy a live WAL database alone; keep the
+  `-wal`/`-shm` files together or checkpoint first. Restore by replacing the
+  files while the process is stopped.
+- **One job runner per jobs database.** `JobStore` takes an OS-level advisory
+  lock (`jobs.db.lock`). A second dashboard can read the store but refuses to
+  start or recover jobs (the API returns HTTP 409). If the lock cannot be taken,
+  the second instance is read-only for jobs; stop the owning instance first.
+- **Interrupted jobs.** On startup the owning process marks leftover
+  `QUEUED`/`RUNNING` rows `FAILED` with `interrupted by process restart; re-run
+  the job`. Terminal jobs are never rewritten. Re-run the job from the UI; do
+  not hand-edit status rows.
+- **Database is locked.** Connections use WAL and a busy timeout; a persistent
+  lock usually means another process (or a second dashboard) is holding the
+  jobs database or a long write. Stop the other process and retry; never delete
+  the database to clear it.
+- **Sending/outreach problems.** `GET /api/outreach/config` shows the
+  non-secret effective settings. Sends are expected to block while
+  `LEAD_AGENT_OUTREACH_SENDING_ENABLED=false`, the provider is `fake`, the
+  campaign is not approved, the sender/postal/unsubscribe settings are missing,
+  the recipient is suppressed, or the approved content fingerprint is stale.
+  Fix the cause and re-approve; do not bypass the gates.
+- **Local `.env` drift.** Settings come from the environment at startup. Do not
+  edit `.env` from automation; change it deliberately and restart.
+- **Test and quality gates.** See the commands in `AGENTS.md`:
+  `python -m pytest`, `ruff check app tests`, `mypy app`, plus
+  `git diff --check`. Browser E2E lives in `tests/e2e` and is dev-only.
+
+## Evidence-backed business profiles
+
+Every business has a read-only, derived profile (`app/profile.py`, exposed in the
+dashboard business detail and in the lead export). It adds no table and fetches
+nothing: it summarises recorded evidence and classifies each field:
+
+- **VERIFIED** — stated by a retained source (with source URL/evidence and
+  observation time),
+- **INFERRED** — derived from a mapping or partial evidence,
+- **UNKNOWN** — not recorded; the field is listed in `gaps` rather than guessed.
+
+The profile covers identity and contact fields, booking channel, appointment
+model, published staff/services/hours, the latest research outcome, and the
+latest score. Completeness is the share of fields that are VERIFIED or
+INFERRED; it is a data-coverage signal, not a sales score. A missing website
+feature is recorded as absent evidence, not as proof of an operational problem.
 
 ## Outreach (draft-first, optional)
 
@@ -164,8 +213,15 @@ machine until you deliberately let it.
   generated (deterministically offline, or via local Ollama when
   `LEAD_AGENT_AI_ENABLED=true`), and each draft is reviewed and approved —
   individually or in bulk. Drafts can be edited or regenerated, and either action
-  revalidates the content and returns the draft to review (clearing approval).
-  Drafts only ever restate evidence-backed weaknesses.
+  revalidates the content, returns the draft to review, and clears approval.
+  Drafts only ever restate evidence-backed weaknesses; the sales brief separates
+  observed evidence from inference and lists what is still unresolved.
+- **Exact-version approval.** Approval stores a SHA-256 fingerprint over the
+  normalized recipient, subject, body and purpose. The review card shows the full
+  subject/body and the approved version. Any edit, regenerate, recipient change
+  or purpose change clears the fingerprint, and a send with a missing or stale
+  fingerprint fails closed. Drafts approved before this feature have no
+  fingerprint and must be re-approved before they can send.
 - **Sending is off by default and doubly gated.** A real send requires
   `LEAD_AGENT_OUTREACH_SENDING_ENABLED=true` **and** an explicitly approved
   campaign that is not paused/cancelled/completed. The default provider is
@@ -189,6 +245,19 @@ machine until you deliberately let it.
   hours (`LEAD_AGENT_OUTREACH_QUIET_HOURS_*` + `LEAD_AGENT_OUTREACH_TIMEZONE`),
   paced by `LEAD_AGENT_OUTREACH_MIN_SEND_INTERVAL_SECONDS`, and retried on
   transient failures only. Every attempt is recorded in an audit trail.
+- **Outcomes are manual.** There is no calendar, CRM, provider webhook or
+  inbound-mail integration, so bookings, attendance and conversion are recorded
+  by the operator with evidence on a `SENT`/`REPLIED` draft, in order
+  (`BOOKED` → `ATTENDED`/`NO_SHOW` → `CONVERTED`/`NOT_CONVERTED`). A send never
+  creates a booking, `UNKNOWN` means not recorded (never "no"), and delivery is
+  not tracked. Do not report bookings/opens as outcomes without recorded
+  evidence.
+- **Product identity.** Generated copy currently names **OppleAI**, and every
+  capability claim is drawn from the capability map in
+  `app/sales/strategy.py`, which the repository implements. **Dote Salon**
+  capabilities are not stored in this repository; do not rename the product or
+  claim Dote Salon services until verified capability facts are supplied.
+
 
 Configure with the `LEAD_AGENT_OUTREACH_*` variables in `.env.example`. The
 opt-out link requires `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` (a public

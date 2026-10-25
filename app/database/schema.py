@@ -7,7 +7,9 @@ from __future__ import annotations
 # changes the layout so a stale database is detected instead of misread.
 # v4: added ``contacts`` and ``contact_discoveries`` (email discovery).
 # v5: added ``outreach_drafts.analysis_json`` (grounded sales strategy/analysis).
-SCHEMA_VERSION = 5
+# v6: added ``outreach_drafts.approved_content_hash`` (exact-version approval).
+# v7: added ``outreach_outcomes`` (manual booking/attendance/conversion record).
+SCHEMA_VERSION = 7
 
 # The current ``outreach_drafts`` table and its indexes are defined once here.
 # ``SCHEMA_SQL`` splices them in below, and :mod:`app.database.db` reuses
@@ -41,6 +43,7 @@ _OUTREACH_DRAFTS_TABLE = """CREATE TABLE IF NOT EXISTS __TABLE__ (
     created_at           TEXT NOT NULL DEFAULT '',
     updated_at           TEXT NOT NULL DEFAULT '',
     approved_at          TEXT NOT NULL DEFAULT '',
+    approved_content_hash TEXT NOT NULL DEFAULT '',
     sent_at              TEXT NOT NULL DEFAULT '',
     edited_at            TEXT NOT NULL DEFAULT '',
     queued_at            TEXT NOT NULL DEFAULT '',
@@ -263,6 +266,36 @@ CREATE TABLE IF NOT EXISTS outreach_campaigns (
 );
 
 __OUTREACH_DRAFTS_BLOCK__
+
+-- Manually recorded meeting/outcome trail for a sent draft. No calendar, CRM
+-- or inbound-mail integration exists, so every row is operator-entered with a
+-- reference. UNKNOWN attendance/conversion means "not recorded", never "no".
+CREATE TABLE IF NOT EXISTS outreach_outcomes (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id         INTEGER NOT NULL UNIQUE
+        REFERENCES outreach_drafts(id) ON DELETE CASCADE,
+    campaign_id      INTEGER NOT NULL
+        REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
+    business_id      INTEGER NOT NULL
+        REFERENCES businesses(id) ON DELETE CASCADE,
+    booked_at        TEXT NOT NULL DEFAULT '',
+    booking_evidence TEXT NOT NULL DEFAULT '',
+    booking_source   TEXT NOT NULL DEFAULT '',
+    attendance       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        attendance IN ('UNKNOWN','ATTENDED','NO_SHOW')),
+    attended_at      TEXT NOT NULL DEFAULT '',
+    conversion       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        conversion IN ('UNKNOWN','CONVERTED','NOT_CONVERTED')),
+    converted_at     TEXT NOT NULL DEFAULT '',
+    notes            TEXT NOT NULL DEFAULT '',
+    recorded_by      TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_outreach_outcomes_campaign
+    ON outreach_outcomes(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_outcomes_business
+    ON outreach_outcomes(business_id);
 
 CREATE TABLE IF NOT EXISTS outreach_suppression (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

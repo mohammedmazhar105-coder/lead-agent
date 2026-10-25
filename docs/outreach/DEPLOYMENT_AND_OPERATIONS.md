@@ -212,6 +212,30 @@ processing. Operationally:
   (`GET/POST/DELETE /api/outreach/suppression`) reconciled with provider-side
   suppression once a provider is chosen.
 
+## 4c. Meetings, attendance and conversion (manual today)
+
+There is **no calendar, CRM, inbound-mail or provider-webhook integration**.
+Delivery is not tracked at all, and an open or a send is not a booking. Meeting
+outcomes are recorded by an operator with evidence through
+`POST /api/outreach/drafts/{id}/outcome` (or the Outreach card controls):
+
+- `BOOKED` requires a non-empty reference (calendar confirmation, reply, etc.).
+- `ATTENDED` / `NO_SHOW` is allowed only after a booking is recorded.
+- `CONVERTED` / `NOT_CONVERTED` is allowed only after attendance is recorded as
+  attended.
+- Duplicate and out-of-order recordings are rejected. There is no delete/edit
+  endpoint; correcting a record is a manual, reviewed database operation.
+- `UNKNOWN` attendance or conversion means **not recorded**, never "no". A
+  draft with no outcome row is `NOT_BOOKED`, not a negative outcome.
+- Only `SENT`/`REPLIED` drafts are eligible. Sending an email never creates an
+  outcome, and no campaign metric may claim bookings from sends or opens.
+- Report bookings/attendance/conversion only from these recorded rows, and state
+  the recording method and date range. Unknown values must stay unknown.
+
+Before relying on these numbers, the operator must define who records outcomes,
+where the evidence lives (calendar/CRM/reply mailbox), and how often the
+dashboard is reconciled. Until then, treat all outcome reporting as incomplete.
+
 ## 4c. Compliance review checklist (operator/legal)
 
 Obtain a documented review of: jurisdiction and recipient location; outreach

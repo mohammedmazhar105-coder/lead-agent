@@ -62,6 +62,19 @@ def test_business_detail(app, seed):
     assert detail["score"] is not None
 
 
+def test_business_detail_includes_evidence_profile(app, seed):
+    business_id = seed(signals=[make_signal("online_booking")], score=True)
+    with _repo(app) as repo:
+        detail = services.business_detail(repo, business_id)
+    assert detail is not None
+    profile = detail["profile"]
+    assert profile.business_id == business_id
+    fields = {field.key: field for field in profile.fields}
+    assert fields["name"].value == "Acme Spa"
+    assert fields["booking_channel"].value == "online booking"
+    assert fields["booking_channel"].confidence.value == "VERIFIED"
+
+
 def test_business_detail_missing_returns_none(app):
     with _repo(app) as repo:
         assert services.business_detail(repo, 9999) is None
@@ -83,6 +96,19 @@ def test_probe_ai_disabled(engine_settings):
     assert info["enabled"] is False
     assert info["reachable"] is False
     assert "disabled" in info["detail"]
+
+
+def test_probe_ai_reports_endpoint_locality(engine_settings):
+    local = services.probe_ai(replace(engine_settings, ai_enabled=True))
+    assert local["local_endpoint"] is True
+    remote = services.probe_ai(
+        replace(
+            engine_settings,
+            ai_enabled=True,
+            ai_base_url="https://api.example.com/v1",
+        )
+    )
+    assert remote["local_endpoint"] is False
 
 
 def test_probe_ai_enabled_reachable(engine_settings, monkeypatch):

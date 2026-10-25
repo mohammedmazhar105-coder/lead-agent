@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.database.repository import Repository
+from app.profile import build_business_profile
 
 ROW_COLUMNS = [
     "id",
@@ -32,6 +33,11 @@ ROW_COLUMNS = [
     "pain_points",
     "opportunities",
     "score_stale",
+    "profile_completeness_pct",
+    "profile_verified",
+    "profile_inferred",
+    "profile_unknown",
+    "profile_gaps",
 ]
 
 
@@ -43,6 +49,8 @@ def build_lead_rows(repository: Repository, limit: int | None = None) -> list[di
         score = repository.latest_score(business.id)
         opportunity = repository.opportunity_for(business.id)
         signals = repository.signals_for(business.id)
+        profile = build_business_profile(repository, business.id)
+        assert profile is not None
         rows.append(
             {
                 "id": business.id,
@@ -78,6 +86,11 @@ def build_lead_rows(repository: Repository, limit: int | None = None) -> list[di
                 "score_stale": (
                     repository.is_score_stale(business.id) if score else None
                 ),
+                "profile_completeness_pct": profile.completeness_pct,
+                "profile_verified": profile.verified,
+                "profile_inferred": profile.inferred,
+                "profile_unknown": profile.unknown,
+                "profile_gaps": ";".join(profile.gaps),
             }
         )
     return rows

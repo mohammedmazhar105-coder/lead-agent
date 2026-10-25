@@ -454,3 +454,75 @@ def test_config_endpoint_reports_followups(client: Client) -> None:
     assert payload["followups"]["delay_days"] >= 1
     assert payload["followups"]["max_steps"] >= 1
 
+
+def test_sending_does_not_create_an_outcome(sending_env) -> None:
+    app, client = sending_env
+    _, draft = _sent_draft(app, client)
+    fetched = json_body(client.get(f"/api/outreach/drafts/{draft['id']}"))
+    assert fetched["status"] == "SENT"
+    assert fetched["outcome"] is None
+
+
+def test_outcome_endpoints_require_evidence_and_enforce_order(sending_env) -> None:
+    app, client = sending_env
+    campaign_id, draft = _sent_draft(app, client)
+    url = f"/api/outreach/drafts/{draft['id']}/outcome"
+
+    missing_evidence = client.post(url, {"stage": "BOOKED"})
+    assert missing_evidence.status == 409
+    assert "evidence" in json_body(missing_evidence)["error"]["message"].lower()
+
+    booked = client.post(
+        url,
+        {
+            "stage": "BOOKED",
+            "evidence": "Calendly confirmation 2026-10-25",
+            "evidence_source": "manual:calendly",
+            "notes": "Demo booked for 2026-10-30",
+            "recorded_by": "operator:alex",
+        },
+    )
+    assert booked.status == 201
+    booked_payload = json_body(booked)
+    assert booked_payload["stage"] == "BOOKED"
+    assert booked_payload["booked"] is True
+    assert booked_payload["attendance"] == "UNKNOWN"
+    assert booked_payload["conversion"] == "UNKNOWN"
+
+    conversion_too_early = client.post(url, {"stage": "CONVERTED"})
+    assert conversion_too_early.status == 409
+    assert "attended" in json_body(conversion_too_early)["error"]["message"].lower()
+
+    attended = client.post(url, {"stage": "ATTENDED", "notes": "Joined the demo"})
+    assert attended.status == 201
+    assert json_body(attended)["stage"] == "ATTENDED"
+
+    converted = client.post(
+        url,
+        {"stage": "CONVERTED", "notes": "Signed the starter plan"},
+    )
+    assert converted.status == 201
+    assert json_body(converted)["stage"] == "CONVERTED"
+    assert json_body(converted)["conversion"] == "CONVERTED"
+
+    detail = json_body(client.get(f"/api/outreach/drafts/{draft['id']}"))
+    assert detail["outcome"]["stage"] == "CONVERTED"
+
+    listed = json_body(client.get(f"/api/outreach/campaigns/{campaign_id}/outcomes"))
+    assert [row["draft_id"] for row in listed["outcomes"]] == [draft["id"]]
+
+
+def test_outcome_endpoint_validates_stage_and_unknown_draft(sending_env) -> None:
+    app, client = sending_env
+    _, draft = _sent_draft(app, client)
+    url = f"/api/outreach/drafts/{draft['id']}/outcome"
+
+    unknown_stage = client.post(url, {"stage": "MAYBE"})
+    assert unknown_stage.status == 400
+
+    missing_draft = client.post(
+        "/api/outreach/drafts/9999/outcome",
+        {"stage": "BOOKED", "evidence": "x"},
+    )
+    assert missing_draft.status == 404
+

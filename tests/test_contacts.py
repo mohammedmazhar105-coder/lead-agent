@@ -9,7 +9,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.contacts.extract import apply_pattern_inference, extract_contacts
+from app.contacts.extract import (
+    apply_pattern_inference,
+    extract_contacts,
+    extract_contacts_with_report,
+)
 from app.contacts.roles import effective_tier, match_role_tier, rank_contacts
 from app.models import Business, Confidence, Contact, EmailStatus
 
@@ -27,6 +31,7 @@ def _business(**overrides) -> Business:
         "name": "Ava Spa & Nails",
         "website": "https://avaspa.com",
         "domain": "avaspa.com",
+        "city": "Austin",
     }
     base.update(overrides)
     return Business(**base)
@@ -152,6 +157,182 @@ def test_duplicate_people_across_pages_keep_strongest_observation() -> None:
     assert len(candidates) == 1
     assert candidates[0].email == "jane.roe@avaspa.com"
     assert candidates[0].email_status is EmailStatus.VERIFIED
+
+
+# --- attribution and evidence accounting ----------------------------------
+
+
+def _sev_laser() -> Business:
+    """The stored shape of business 10: a single Austin location whose
+    recorded domain is ``sevlaser.com`` but whose fetched site redirects to
+    a sibling chain operated on a different domain (anonymized here as
+    ``example.com``)."""
+    return _business(
+        id=10,
+        name="SEV Laser",
+        website="https://sevlaser.com/austin/",
+        domain="sevlaser.com",
+        address="208 Colorado Street",
+        city="Austin",
+        region="Texas",
+        country="US",
+    )
+
+
+def test_sibling_chain_locations_page_does_not_contaminate_single_location() -> None:
+    """Regression: a sibling chain's locations index must not donate every
+    generic mailbox to a single-location business (business 10)."""
+    index = Page(
+        url="https://www.example.com/locations",
+        text=(
+            "Locations\n"
+            "Chandler 2780 W Chandler Blvd chandler@example.com\n"
+            "Bakersfield 12826 Stockdale Hwy bakersfield@example.com\n"
+            "Scottsdale 7014 E Camelback Rd scottsdale@example.com\n"
+            "Questions? Email info@example.com\n"
+        ),
+    )
+    austin = Page(
+        url="https://www.example.com/locations/downtown-austin",
+        text=(
+            "Hair Removal + Skin Care Experts in Austin, TX\n"
+            "208 Colorado St Austin TX 78701 austin@example.com\n"
+        ),
+    )
+    report = extract_contacts_with_report([index, austin], _sev_laser())
+
+    assert [c.email for c in report.candidates] == ["austin@example.com"]
+    # Every index-page mailbox is rejected; the genuinely location-matched
+    # Austin mailbox survives even though the landing domain differs.
+    assert report.rejected == 4
+    assert report.rejected_by_reason == {"insufficient_attribution": 4}
+
+
+def test_exact_business_domain_address_is_attributed() -> None:
+    page = Page(url="https://avaspa.com/contact", text="Email info@avaspa.com")
+    report = extract_contacts_with_report([page], _business())
+    assert [c.email for c in report.candidates] == ["info@avaspa.com"]
+    assert report.rejected == 0
+
+
+def test_business_domain_subdomain_address_is_attributed() -> None:
+    page = Page(url="https://avaspa.com/contact", text="Email team@mail.avaspa.com")
+    report = extract_contacts_with_report([page], _business())
+    assert [c.email for c in report.candidates] == ["team@mail.avaspa.com"]
+
+
+def test_alternate_domain_on_the_business_own_site_is_attributed() -> None:
+    """The recorded domain is the trust anchor: its own page may publish a
+    legitimate alternate brand domain."""
+    page = Page(
+        url="https://avaspa.com/contact",
+        text="Email info@ava-spa-group.com",
+    )
+    report = extract_contacts_with_report([page], _business())
+    assert [c.email for c in report.candidates] == ["info@ava-spa-group.com"]
+
+
+def test_alternate_domain_with_location_evidence_is_attributed() -> None:
+    """A redirected/alternate host is accepted only with location evidence."""
+    page = Page(
+        url="https://ava-spa-group.com/austin",
+        text="Austin, TX studio. Email info@ava-spa-group.com",
+    )
+    report = extract_contacts_with_report([page], _business())
+    assert [c.email for c in report.candidates] == ["info@ava-spa-group.com"]
+
+
+def test_address_number_and_street_corroborate_a_location_page() -> None:
+    page = Page(
+        url="https://sibling-chain.example/locations/downtown",
+        text="Book now 208 Colorado St austin@other-mail.com",
+    )
+    report = extract_contacts_with_report([page], _sev_laser())
+    assert [c.email for c in report.candidates] == ["austin@other-mail.com"]
+
+
+def test_wrong_location_evidence_is_rejected() -> None:
+    page = Page(
+        url="https://ava-spa-group.com/chandler",
+        text="Chandler, AZ studio. Email chandler@ava-spa-group.com",
+    )
+    report = extract_contacts_with_report([page], _business())
+    assert report.candidates == ()
+    assert report.rejected_by_reason == {"insufficient_attribution": 1}
+
+
+def test_missing_location_evidence_is_rejected() -> None:
+    page = Page(
+        url="https://ava-spa-group.com/contact",
+        text="Email info@ava-spa-group.com",
+    )
+    report = extract_contacts_with_report([page], _business())
+    assert report.candidates == ()
+    assert report.rejected == 1
+
+
+def test_generic_mailbox_versus_location_mailbox_on_a_locations_page() -> None:
+    page = Page(
+        url="https://ava-spa-group.com/locations",
+        text=(
+            "Austin, TX 208 Colorado St austin@ava-spa-group.com\n"
+            + (" " * 200)
+            + "General questions info@ava-spa-group.com\n"
+        ),
+    )
+    report = extract_contacts_with_report([page], _business())
+    emails = [c.email for c in report.candidates]
+    assert emails == ["austin@ava-spa-group.com"]
+    assert report.rejected == 1
+
+
+def test_rejected_address_leaves_a_named_person_unknown() -> None:
+    page = Page(
+        url="https://sibling-chain.com/team",
+        text="Jane Roe, Owner\nEmail jane.roe@other-brand.com\n",
+    )
+    report = extract_contacts_with_report([page], _business())
+    jane = next(c for c in report.candidates if c.full_name == "Jane Roe")
+    assert jane.email == ""
+    assert jane.email_status is EmailStatus.UNKNOWN
+    assert report.rejected == 1
+    assert report.rejected_by_reason == {"insufficient_attribution": 1}
+
+
+def test_rejections_are_counted_once_per_page_and_split_by_reason() -> None:
+    page = Page(
+        url="https://other-brand.com/contact",
+        text=(
+            "info@other-brand.com info@other-brand.com "
+            "yourname@avaspa.com\n"
+        ),
+    )
+    report = extract_contacts_with_report([page], _business())
+    assert report.candidates == ()
+    assert report.rejected == 2
+    assert report.rejected_by_reason == {
+        "insufficient_attribution": 1,
+        "invalid_or_placeholder": 1,
+    }
+
+
+def test_same_rejected_mailbox_on_two_pages_counts_twice() -> None:
+    pages = [
+        Page(url="https://other-brand.com/a", text="info@other-brand.com"),
+        Page(url="https://other-brand.com/b", text="info@other-brand.com"),
+    ]
+    report = extract_contacts_with_report(pages, _business())
+    assert report.rejected == 2
+    assert report.rejected_by_reason == {"insufficient_attribution": 2}
+
+
+def test_rejected_mentions_on_one_page_count_once_per_address() -> None:
+    page = Page(
+        url="https://other-brand.com/contact",
+        text="info@other-brand.com and info@other-brand.com again",
+    )
+    report = extract_contacts_with_report([page], _business())
+    assert report.rejected == 1
 
 
 # --- pattern inference (opt-in) -------------------------------------------

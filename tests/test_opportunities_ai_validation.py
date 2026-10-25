@@ -151,3 +151,59 @@ def test_ai_analyzer_rejects_string_pain_points(tmp_path) -> None:
         analyzer.analyze(_ai_context())
     # The type check sits after the retry loop: valid JSON is not re-posted.
     assert len(session.calls) == 1
+
+
+# --- opt-in guards --------------------------------------------------------
+
+
+class _NoCallSession:
+    """Transport that fails loudly if an AI call is attempted."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def post(self, url: str, **kwargs: object) -> None:  # noqa: ARG002
+        self.calls += 1
+        raise AssertionError("AI transport must not be called when disabled")
+
+
+def test_disabled_ai_never_reaches_the_transport() -> None:
+    session = _NoCallSession()
+    analyzer = AIAnalyzer(Settings(ai_enabled=False), session=session)
+    with pytest.raises(ValueError, match="not enabled"):
+        analyzer.analyze(_ai_context())
+    assert session.calls == 0
+
+
+def test_remote_ai_without_a_key_never_reaches_the_transport() -> None:
+    session = _NoCallSession()
+    analyzer = AIAnalyzer(
+        Settings(
+            ai_enabled=True,
+            ai_api_key="",
+            ai_base_url="https://api.example.com/v1",
+        ),
+        session=session,
+    )
+    with pytest.raises(ValueError, match="API key"):
+        analyzer.analyze(_ai_context())
+    assert session.calls == 0
+
+
+def test_unavailable_model_fails_without_rule_fallback(tmp_path) -> None:
+    session = _StubSession(
+        _StubResponse(404, {"error": {"message": "model not found"}})
+    )
+    analyzer = AIAnalyzer(
+        Settings(
+            ai_enabled=True,
+            ai_api_key="test-key",
+            ai_base_url="https://api.example.com/v1",
+            cache_dir=str(tmp_path / "cache"),
+        ),
+        session=session,
+    )
+    with pytest.raises(ValueError, match="status 404"):
+        analyzer.analyze(_ai_context())
+    # The failure is surfaced, not silently replaced by rule output.
+    assert len(session.calls) == 1

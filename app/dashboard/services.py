@@ -24,6 +24,8 @@ from app.dashboard.queries import (
 from app.database.repository import Repository
 from app.discovery.registry import known_providers
 from app.models import AnalysisType
+from app.opportunities.ai import is_local_endpoint
+from app.profile import build_business_profile
 
 _CLASSIFICATION_ORDER = ["HOT", "WARM", "POSSIBLE", "LOW PRIORITY"]
 
@@ -99,6 +101,8 @@ def business_detail(
         "sources": repository.sources_for(business_id),
         "research": repository.research_outcomes_for(business_id),
         "analysis": {"rule": rule_analysis, "ai": ai_analysis},
+        # Evidence-classified profile (VERIFIED/INFERRED/UNKNOWN + gaps).
+        "profile": build_business_profile(repository, business_id),
         # Decision-maker/email discovery: contacts plus the display status
         # (Found / Inferred / Not Found / Needs Review / Pending + stale).
         "contacts": contacts,
@@ -147,6 +151,9 @@ def health(
         "ai": {
             "enabled": settings.ai_enabled,
             "base_url": settings.ai_base_url,
+            # Local/free-only is the project invariant. Surface whether the
+            # configured endpoint is local so an operator can spot drift.
+            "local_endpoint": is_local_endpoint(settings.ai_base_url),
             "model": settings.ai_model,
             "small_model": settings.ai_small_model,
             "max_calls": settings.ai_max_calls,
@@ -169,6 +176,7 @@ def probe_ai(settings: Settings) -> dict[str, Any]:
     info: dict[str, Any] = {
         "enabled": settings.ai_enabled,
         "base_url": settings.ai_base_url,
+        "local_endpoint": is_local_endpoint(settings.ai_base_url),
         "model": settings.ai_model,
         "small_model": settings.ai_small_model,
         "reachable": False,

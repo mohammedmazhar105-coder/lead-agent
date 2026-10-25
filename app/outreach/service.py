@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 from app.config.defaults import load_outreach
@@ -40,10 +40,14 @@ from app.outreach.followups import (
     followup_settings,
     render_template_followup,
 )
+from app.outreach.integrity import draft_content_fingerprint
 from app.outreach.models import (
+    AttendanceStatus,
     Campaign,
     CampaignStatus,
+    ConversionStatus,
     Draft,
+    DraftOutcome,
     DraftStatus,
     EligibilityStatus,
     MessagePurpose,
@@ -347,12 +351,24 @@ def approve_draft(store: OutreachStore, settings: Settings, draft_id: int) -> Dr
         raise ValueError("draft recipient email is not valid")
     if store.is_suppressed(draft.recipient_email):
         raise ValueError("draft recipient is suppressed")
+    fingerprint = draft_content_fingerprint(
+        recipient_email=draft.recipient_email,
+        subject=draft.subject,
+        body=draft.body,
+        purpose=draft.purpose,
+    )
     approved = store.set_draft_status(
-        draft_id, DraftStatus.APPROVED, approved_at=utc_now()
+        draft_id,
+        DraftStatus.APPROVED,
+        approved_at=utc_now(),
+        approved_content_hash=fingerprint,
     )
     assert approved is not None
     store.record_audit(
-        "draft_approved", entity_type="draft", entity_id=draft_id, detail={}
+        "draft_approved",
+        entity_type="draft",
+        entity_id=draft_id,
+        detail={"content_hash": fingerprint},
     )
     return approved
 
@@ -611,6 +627,154 @@ def mark_bounced(store: OutreachStore, draft_id: int, *, note: str = "") -> Draf
     )
     cancel_followups(store, draft_id, reason="bounced")
     return updated
+
+
+# --- manual outcomes ---------------------------------------------------
+#
+# No calendar, CRM or inbound-mail integration exists: bookings, attendance and
+# conversions are entered by an operator. These helpers only ever record what
+# an operator states, in order, and never infer an outcome from a send or open.
+
+
+def _outcome_draft(store: OutreachStore, draft_id: int) -> Draft:
+    draft = store.get_draft(draft_id)
+    if draft is None:
+        raise LookupError(f"draft {draft_id} not found")
+    if draft.status not in (DraftStatus.SENT, DraftStatus.REPLIED):
+        raise ValueError(
+            "outcomes can only be recorded for sent or replied drafts"
+        )
+    return draft
+
+
+def _outcome_base(draft: Draft, existing: DraftOutcome | None) -> DraftOutcome:
+    if existing is not None:
+        return existing
+    return DraftOutcome(
+        draft_id=draft.id,
+        campaign_id=draft.campaign_id,
+        business_id=draft.business_id,
+    )
+
+
+def record_booking(
+    store: OutreachStore,
+    draft_id: int,
+    *,
+    evidence: str,
+    evidence_source: str = "",
+    occurred_at: str = "",
+    notes: str = "",
+    recorded_by: str = "",
+) -> DraftOutcome:
+    """Record a booked meeting for a sent/replied draft.
+
+    A booking needs an operator-supplied reference (for example a calendar
+    confirmation); a send alone never books anything.
+    """
+    draft = _outcome_draft(store, draft_id)
+    reference = evidence.strip()
+    if not reference:
+        raise ValueError("booking evidence is required")
+    existing = store.get_outcome(draft_id)
+    if existing is not None and existing.booked:
+        raise ValueError(f"draft {draft_id} already has a recorded booking")
+    base = _outcome_base(draft, existing)
+    outcome = store.upsert_outcome(
+        replace(
+            base,
+            booked_at=occurred_at or utc_now(),
+            booking_evidence=reference,
+            booking_source=evidence_source.strip(),
+            notes=notes.strip() or base.notes,
+            recorded_by=recorded_by.strip() or base.recorded_by,
+        )
+    )
+    store.record_audit(
+        "outcome_booked",
+        entity_type="draft",
+        entity_id=draft_id,
+        detail={"evidence": reference, "source": evidence_source},
+    )
+    return outcome
+
+
+def record_attendance(
+    store: OutreachStore,
+    draft_id: int,
+    *,
+    attended: bool,
+    occurred_at: str = "",
+    notes: str = "",
+    recorded_by: str = "",
+) -> DraftOutcome:
+    """Record attendance for a booked meeting (true = attended, false = no-show)."""
+    _outcome_draft(store, draft_id)
+    existing = store.get_outcome(draft_id)
+    if existing is None or not existing.booked:
+        raise ValueError("record a booking before recording attendance")
+    if existing.attendance is not AttendanceStatus.UNKNOWN:
+        raise ValueError(f"draft {draft_id} already has recorded attendance")
+    if existing.conversion is not ConversionStatus.UNKNOWN:
+        raise ValueError("conversion is already recorded")
+    outcome = store.upsert_outcome(
+        replace(
+            existing,
+            attendance=(
+                AttendanceStatus.ATTENDED if attended else AttendanceStatus.NO_SHOW
+            ),
+            attended_at=occurred_at or utc_now(),
+            notes=notes.strip() or existing.notes,
+            recorded_by=recorded_by.strip() or existing.recorded_by,
+        )
+    )
+    store.record_audit(
+        "outcome_attendance",
+        entity_type="draft",
+        entity_id=draft_id,
+        detail={"attendance": str(outcome.attendance), "notes": notes},
+    )
+    return outcome
+
+
+def record_conversion(
+    store: OutreachStore,
+    draft_id: int,
+    *,
+    converted: bool,
+    occurred_at: str = "",
+    notes: str = "",
+    recorded_by: str = "",
+) -> DraftOutcome:
+    """Record whether an attended meeting converted (signed / did not sign)."""
+    _outcome_draft(store, draft_id)
+    existing = store.get_outcome(draft_id)
+    if existing is None or not existing.booked:
+        raise ValueError("record a booking before recording a conversion")
+    if existing.attendance is not AttendanceStatus.ATTENDED:
+        raise ValueError("attendance must be recorded as attended before conversion")
+    if existing.conversion is not ConversionStatus.UNKNOWN:
+        raise ValueError(f"draft {draft_id} already has a recorded conversion")
+    outcome = store.upsert_outcome(
+        replace(
+            existing,
+            conversion=(
+                ConversionStatus.CONVERTED
+                if converted
+                else ConversionStatus.NOT_CONVERTED
+            ),
+            converted_at=occurred_at or utc_now(),
+            notes=notes.strip() or existing.notes,
+            recorded_by=recorded_by.strip() or existing.recorded_by,
+        )
+    )
+    store.record_audit(
+        "outcome_conversion",
+        entity_type="draft",
+        entity_id=draft_id,
+        detail={"conversion": str(outcome.conversion), "notes": notes},
+    )
+    return outcome
 
 
 def schedule_followup(
@@ -1219,6 +1383,19 @@ def _preflight_block(
     permission_problem = _permission_block(store, settings, draft)
     if permission_problem is not None:
         return permission_problem
+    # Approval is bound to the exact recipient/subject/body. A missing hash is a
+    # pre-fingerprint approval and a mismatch means the content changed outside
+    # the review flow; both fail closed and require re-approval.
+    if not draft.approved_content_hash:
+        return "draft has no approved-content fingerprint; re-approve before sending"
+    expected = draft_content_fingerprint(
+        recipient_email=draft.recipient_email,
+        subject=draft.subject,
+        body=draft.body,
+        purpose=draft.purpose,
+    )
+    if draft.approved_content_hash != expected:
+        return "draft content changed after approval; re-approve before sending"
     return None
 
 
@@ -1265,6 +1442,9 @@ __all__ = [
     "permission_active",
     "process_unsubscribe",
     "queue_campaign",
+    "record_attendance",
+    "record_booking",
+    "record_conversion",
     "record_permission",
     "regenerate_draft",
     "reject_draft",
