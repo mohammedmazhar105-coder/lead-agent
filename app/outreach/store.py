@@ -17,10 +17,13 @@ from app.database.repository import utc_now
 from app.models import Confidence
 from app.outreach.compliance import normalize_email
 from app.outreach.models import (
+    AttendanceStatus,
     AuditEvent,
     Campaign,
     CampaignStatus,
+    ConversionStatus,
     Draft,
+    DraftOutcome,
     DraftStatus,
     MessagePurpose,
     PermissionBasis,
@@ -30,6 +33,16 @@ from app.outreach.models import (
     SendStatus,
     SuppressionEntry,
     Weakness,
+)
+
+# Statuses after which a draft is final: a recipient change must never reset the
+# approval on a draft that has already been sent or reached a terminal outcome,
+# so a send can never be replayed through the front door of a recipient edit.
+_RECIPIENT_TERMINAL_STATUSES = (
+    DraftStatus.SENT,
+    DraftStatus.REPLIED,
+    DraftStatus.BOUNCED,
+    DraftStatus.SUPPRESSED,
 )
 
 
@@ -127,11 +140,12 @@ class OutreachStore:
                 campaign_id, business_id, recipient_email, recipient_email_norm,
                 recipient_source, subject, body, status, model, confidence,
                 weakness_summary, evidence_json, validation_json, ungrounded_json,
+                analysis_json, approved_content_hash,
                 created_at, updated_at, approved_at, sent_at,
                 edited_at, queued_at, replied_at, bounced_at,
                 step, follow_up_of, due_at, purpose
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                      ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                      ?, ?, ?, ?, ?)
             ON CONFLICT(campaign_id, business_id, step) DO UPDATE SET
                 recipient_email = excluded.recipient_email,
                 recipient_email_norm = excluded.recipient_email_norm,
@@ -149,6 +163,12 @@ class OutreachStore:
                 evidence_json = excluded.evidence_json,
                 validation_json = excluded.validation_json,
                 ungrounded_json = excluded.ungrounded_json,
+                analysis_json = excluded.analysis_json,
+                approved_content_hash = CASE
+                    WHEN outreach_drafts.status IN
+                        ('SENT','REPLIED','BOUNCED','SUPPRESSED')
+                    THEN outreach_drafts.approved_content_hash
+                    ELSE excluded.approved_content_hash END,
                 updated_at = excluded.updated_at,
                 approved_at = CASE
                     WHEN outreach_drafts.status IN
@@ -199,6 +219,8 @@ class OutreachStore:
                 json.dumps([_weakness_to_dict(w) for w in draft.evidence]),
                 json.dumps(list(draft.validation)),
                 json.dumps(list(draft.ungrounded_claims)),
+                json.dumps(draft.analysis),
+                draft.approved_content_hash,
                 draft.created_at or now,
                 now,
                 draft.approved_at,
@@ -298,6 +320,7 @@ class OutreachStore:
         status: DraftStatus,
         *,
         approved_at: str = "",
+        approved_content_hash: str = "",
         sent_at: str = "",
         queued_at: str = "",
         replied_at: str = "",
@@ -309,6 +332,8 @@ class OutreachStore:
             UPDATE outreach_drafts
             SET status = ?, updated_at = ?,
                 approved_at = CASE WHEN ? != '' THEN ? ELSE approved_at END,
+                approved_content_hash = CASE WHEN ? != '' THEN ?
+                    ELSE approved_content_hash END,
                 sent_at = CASE WHEN ? != '' THEN ? ELSE sent_at END,
                 queued_at = CASE WHEN ? != '' THEN ? ELSE queued_at END,
                 replied_at = CASE WHEN ? != '' THEN ? ELSE replied_at END,
@@ -318,6 +343,7 @@ class OutreachStore:
             (
                 str(status), now,
                 approved_at, approved_at,
+                approved_content_hash, approved_content_hash,
                 sent_at, sent_at,
                 queued_at, queued_at,
                 replied_at, replied_at,
@@ -348,7 +374,8 @@ class OutreachStore:
             """
             UPDATE outreach_drafts
             SET subject = ?, body = ?, validation_json = ?, ungrounded_json = ?,
-                status = ?, edited_at = ?, approved_at = '', updated_at = ?
+                status = ?, edited_at = ?, approved_at = '',
+                approved_content_hash = '', updated_at = ?
             WHERE id = ?
             """,
             (
@@ -390,14 +417,45 @@ class OutreachStore:
     def update_draft_recipient(
         self, draft_id: int, email: str, source: str = ""
     ) -> Draft | None:
+        """Replace a draft's recipient after an operator supplies an address.
+
+        Changing the recipient invalidates any prior approval: approval is bound
+        to the exact recipient, subject and body, so a new address must be
+        re-reviewed before it can be sent. Terminal drafts (already sent or with
+        a final outcome) keep their status and approval so a send is never
+        replayed; only a non-terminal draft is reset to ``DRAFT``.
+        """
+        # Only reset approval when the address actually changes; re-importing
+        # the same address must not silently drop a valid approval.
+        current = self.get_draft(draft_id)
+        if current is None:
+            return None
+        unchanged = normalize_email(current.recipient_email) == normalize_email(email)
+        if unchanged:
+            return current
+        reset = current.status not in _RECIPIENT_TERMINAL_STATUSES
         self.connection.execute(
             """
             UPDATE outreach_drafts
             SET recipient_email = ?, recipient_email_norm = ?, recipient_source = ?,
+                status = CASE WHEN ? THEN ? ELSE status END,
+                approved_at = CASE WHEN ? THEN '' ELSE approved_at END,
+                approved_content_hash = CASE WHEN ? THEN ''
+                    ELSE approved_content_hash END,
                 updated_at = ?
             WHERE id = ?
             """,
-            (email, normalize_email(email), source, utc_now(), draft_id),
+            (
+                email,
+                normalize_email(email),
+                source,
+                1 if reset else 0,
+                str(DraftStatus.DRAFT),
+                1 if reset else 0,
+                1 if reset else 0,
+                utc_now(),
+                draft_id,
+            ),
         )
         self.connection.commit()
         return self.get_draft(draft_id)
@@ -536,6 +594,88 @@ class OutreachStore:
         ).fetchall()
         return [_row_to_permission(row) for row in rows]
 
+    # --- outcomes -------------------------------------------------------
+    #
+    # One row per draft. The store only persists what the service validates:
+    # booking before attendance before conversion, and nothing for a draft that
+    # was never sent. Nothing here is ever created by the send path.
+
+    def get_outcome(self, draft_id: int) -> DraftOutcome | None:
+        row = self.connection.execute(
+            "SELECT * FROM outreach_outcomes WHERE draft_id = ?", (draft_id,)
+        ).fetchone()
+        return _row_to_outcome(row) if row else None
+
+    def upsert_outcome(self, outcome: DraftOutcome) -> DraftOutcome:
+        now = utc_now()
+        assert outcome.draft_id is not None
+        self.connection.execute(
+            """
+            INSERT INTO outreach_outcomes (
+                draft_id, campaign_id, business_id,
+                booked_at, booking_evidence, booking_source,
+                attendance, attended_at, conversion, converted_at,
+                notes, recorded_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(draft_id) DO UPDATE SET
+                booked_at = excluded.booked_at,
+                booking_evidence = excluded.booking_evidence,
+                booking_source = excluded.booking_source,
+                attendance = excluded.attendance,
+                attended_at = excluded.attended_at,
+                conversion = excluded.conversion,
+                converted_at = excluded.converted_at,
+                notes = excluded.notes,
+                recorded_by = excluded.recorded_by,
+                updated_at = excluded.updated_at
+            """,
+            (
+                outcome.draft_id,
+                outcome.campaign_id,
+                outcome.business_id,
+                outcome.booked_at,
+                outcome.booking_evidence,
+                outcome.booking_source,
+                str(outcome.attendance),
+                outcome.attended_at,
+                str(outcome.conversion),
+                outcome.converted_at,
+                outcome.notes,
+                outcome.recorded_by,
+                outcome.created_at or now,
+                now,
+            ),
+        )
+        self.connection.commit()
+        saved = self.get_outcome(outcome.draft_id)
+        assert saved is not None
+        return saved
+
+    def list_outcomes(
+        self,
+        *,
+        campaign_id: int | None = None,
+        business_id: int | None = None,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[DraftOutcome]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if campaign_id is not None:
+            clauses.append("campaign_id = ?")
+            params.append(campaign_id)
+        if business_id is not None:
+            clauses.append("business_id = ?")
+            params.append(business_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.extend([limit, offset])
+        rows = self.connection.execute(
+            f"SELECT * FROM outreach_outcomes {where} ORDER BY id DESC "
+            "LIMIT ? OFFSET ?",
+            params,
+        ).fetchall()
+        return [_row_to_outcome(row) for row in rows]
+
     # --- send attempts --------------------------------------------------
 
     def add_send_attempt(self, attempt: SendAttempt) -> SendAttempt:
@@ -673,9 +813,11 @@ def _row_to_draft(row: sqlite3.Row) -> Draft:
         evidence=evidence,
         validation=tuple(json.loads(row["validation_json"] or "[]")),
         ungrounded_claims=tuple(json.loads(row["ungrounded_json"] or "[]")),
+        analysis=dict(json.loads(row["analysis_json"] or "{}")),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         approved_at=row["approved_at"],
+        approved_content_hash=row["approved_content_hash"],
         sent_at=row["sent_at"],
         edited_at=row["edited_at"],
         queued_at=row["queued_at"],
@@ -713,6 +855,26 @@ def _row_to_permission(row: sqlite3.Row) -> PermissionRecord:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         withdrawn_at=row["withdrawn_at"],
+    )
+
+
+def _row_to_outcome(row: sqlite3.Row) -> DraftOutcome:
+    return DraftOutcome(
+        id=int(row["id"]),
+        draft_id=int(row["draft_id"]),
+        campaign_id=int(row["campaign_id"]),
+        business_id=int(row["business_id"]),
+        booked_at=row["booked_at"],
+        booking_evidence=row["booking_evidence"],
+        booking_source=row["booking_source"],
+        attendance=AttendanceStatus(row["attendance"]),
+        attended_at=row["attended_at"],
+        conversion=ConversionStatus(row["conversion"]),
+        converted_at=row["converted_at"],
+        notes=row["notes"],
+        recorded_by=row["recorded_by"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
     )
 
 

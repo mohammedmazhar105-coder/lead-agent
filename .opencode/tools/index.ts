@@ -2,14 +2,20 @@
  * ECC Custom Tools for OpenCode
  *
  * These tools extend OpenCode with additional capabilities.
+ *
+ * Every tool is a factory: OpenCode V2 has no per-call working directory in
+ * the tool context, so the plugin injects the project root when it registers
+ * the tool.
  */
 
-// Re-export all tools
-export { default as runTests } from "./run-tests.ts"
-export { default as checkCoverage } from "./check-coverage.ts"
-export { default as securityAudit } from "./security-audit.ts"
-export { default as formatCode } from "./format-code.ts"
-export { default as lintCheck } from "./lint-check.ts"
-export { default as gitSummary } from "./git-summary.ts"
-export { default as changedFiles } from "./changed-files.ts"
-export { default as dependencyAnalyzer } from "./dependency-analyzer.ts"
+export { createRunTestsTool, type RunTestsInput } from "./run-tests.ts"
+export { createCheckCoverageTool, type CheckCoverageInput } from "./check-coverage.ts"
+export { createSecurityAuditTool, type SecurityAuditInput } from "./security-audit.ts"
+export { createFormatCodeTool, type FormatCodeInput } from "./format-code.ts"
+export { createLintCheckTool, type LintCheckInput } from "./lint-check.ts"
+export { createGitSummaryTool, type GitSummaryInput } from "./git-summary.ts"
+export { createChangedFilesTool, type ChangedFilesInput } from "./changed-files.ts"
+export {
+  createDependencyAnalyzerTool,
+  type DependencyAnalyzerInput,
+} from "./dependency-analyzer.ts"

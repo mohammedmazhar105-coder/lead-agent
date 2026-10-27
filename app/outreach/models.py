@@ -7,7 +7,7 @@ validator flagged. Nothing here is a fact unless it carries evidence.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from app.models import Confidence
@@ -77,6 +77,29 @@ class PermissionStatus(StrEnum):
     WITHDRAWN = "WITHDRAWN"
 
 
+class AttendanceStatus(StrEnum):
+    """Whether the prospect attended a booked meeting.
+
+    ``UNKNOWN`` is the default and is never treated as a negative: a meeting
+    with no recorded attendance simply has no attendance data yet.
+    """
+
+    UNKNOWN = "UNKNOWN"
+    ATTENDED = "ATTENDED"
+    NO_SHOW = "NO_SHOW"
+
+
+class ConversionStatus(StrEnum):
+    """Whether an attended meeting converted.
+
+    ``UNKNOWN`` is the default and is never treated as "did not convert".
+    """
+
+    UNKNOWN = "UNKNOWN"
+    CONVERTED = "CONVERTED"
+    NOT_CONVERTED = "NOT_CONVERTED"
+
+
 @dataclass(frozen=True)
 class Weakness:
     """An evidence-backed reason a business would benefit from automation."""
@@ -137,10 +160,19 @@ class Draft:
     evidence: tuple[Weakness, ...] = ()
     validation: tuple[str, ...] = ()
     ungrounded_claims: tuple[str, ...] = ()
+    # Grounded sales strategy/analysis metadata (evidence refs, observed vs
+    # inferred states, selected psychology principles and their rationale). An
+    # opaque, additive JSON blob; empty for drafts produced by the plain
+    # outreach pipeline, so nothing about existing behavior changes.
+    analysis: dict[str, object] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
     approved_at: str = ""
     sent_at: str = ""
+    # Fingerprint of the exact recipient/subject/body/purpose approved for
+    # sending. Empty means no approval is bound; any content or recipient edit
+    # clears it, and sending refuses a missing or stale fingerprint.
+    approved_content_hash: str = ""
     # Operator-managed timestamps. ``edited_at`` marks a manual subject/body
     # change; the other three record lifecycle transitions. All are additive
     # and never overwrite the original evidence trail.
@@ -159,6 +191,53 @@ class Draft:
     # requires a recorded permission at send time. Only an explicit
     # TRANSACTIONAL draft bypasses the marketing-permission requirement.
     purpose: MessagePurpose = MessagePurpose.MARKETING
+
+
+@dataclass(frozen=True)
+class DraftOutcome:
+    """Manually recorded business outcome for one sent draft.
+
+    There is no calendar/CRM/inbound-mail integration, so every value here is
+    recorded by an operator with a reference. A missing row, or an ``UNKNOWN``
+    attendance/conversion, means "not recorded" — never a negative result.
+    Bookings are recorded only for a draft that was actually sent (or replied
+    to); sending an email never creates an outcome on its own.
+    """
+
+    id: int | None = None
+    draft_id: int | None = None
+    campaign_id: int | None = None
+    business_id: int | None = None
+    booked_at: str = ""
+    booking_evidence: str = ""
+    booking_source: str = ""
+    attendance: AttendanceStatus = AttendanceStatus.UNKNOWN
+    attended_at: str = ""
+    conversion: ConversionStatus = ConversionStatus.UNKNOWN
+    converted_at: str = ""
+    notes: str = ""
+    recorded_by: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+    @property
+    def booked(self) -> bool:
+        return bool(self.booked_at)
+
+    @property
+    def stage(self) -> str:
+        """A single display label derived from what is actually recorded."""
+        if not self.booked:
+            return "NOT_BOOKED"
+        if self.conversion is ConversionStatus.CONVERTED:
+            return "CONVERTED"
+        if self.conversion is ConversionStatus.NOT_CONVERTED:
+            return "NOT_CONVERTED"
+        if self.attendance is AttendanceStatus.ATTENDED:
+            return "ATTENDED"
+        if self.attendance is AttendanceStatus.NO_SHOW:
+            return "NO_SHOW"
+        return "BOOKED"
 
 
 @dataclass(frozen=True)
@@ -216,10 +295,13 @@ class AuditEvent:
 
 
 __all__ = [
+    "AttendanceStatus",
     "AuditEvent",
     "Campaign",
     "CampaignStatus",
+    "ConversionStatus",
     "Draft",
+    "DraftOutcome",
     "DraftStatus",
     "EligibilityStatus",
     "MessagePurpose",

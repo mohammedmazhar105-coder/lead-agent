@@ -8,105 +8,120 @@
  * The regex patterns below are used to DETECT potential issues in user code.
  */
 
-import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool"
 import * as path from "path"
 import * as fs from "fs"
+import type { ToolDefinition } from "../lib/opencode-v2.ts"
 
-const securityAuditTool: ToolDefinition = tool({
-  description:
-    "Run a comprehensive security audit including dependency vulnerabilities, secret scanning, and common security issues.",
-  args: {
-    type: tool.schema
-      .enum(["all", "dependencies", "secrets", "code"])
-      .optional()
-      .describe("Type of audit to run (default: all)"),
-    fix: tool.schema
-      .boolean()
-      .optional()
-      .describe("Attempt to auto-fix dependency vulnerabilities (default: false)"),
-    severity: tool.schema
-      .enum(["low", "moderate", "high", "critical"])
-      .optional()
-      .describe("Minimum severity level to report (default: moderate)"),
-  },
-  async execute(args, context) {
-    const auditType = args.type ?? "all"
-    const fix = args.fix ?? false
-    const severity = args.severity ?? "moderate"
-    const cwd = context.worktree || context.directory
+export interface SecurityAuditInput {
+  type?: "all" | "dependencies" | "secrets" | "code"
+  fix?: boolean
+  severity?: "low" | "moderate" | "high" | "critical"
+}
 
-    const results: AuditResults = {
-      timestamp: new Date().toISOString(),
-      directory: cwd,
-      checks: [],
-      summary: {
-        passed: 0,
-        failed: 0,
-        warnings: 0,
+export function createSecurityAuditTool(root: string): ToolDefinition<SecurityAuditInput> {
+  return {
+    name: "security-audit",
+    description:
+      "Run a comprehensive security audit including dependency vulnerabilities, secret scanning, and common security issues.",
+    input: {
+      type: "object",
+      properties: {
+        type: {
+          type: "string",
+          enum: ["all", "dependencies", "secrets", "code"],
+          description: "Type of audit to run (default: all)",
+        },
+        fix: {
+          type: "boolean",
+          description:
+            "Attempt to auto-fix dependency vulnerabilities (default: false)",
+        },
+        severity: {
+          type: "string",
+          enum: ["low", "moderate", "high", "critical"],
+          description: "Minimum severity level to report (default: moderate)",
+        },
       },
-    }
+      additionalProperties: false,
+    },
+    options: { codemode: true },
+    async execute(input) {
+      const auditType = input.type ?? "all"
+      const fix = input.fix ?? false
+      const severity = input.severity ?? "moderate"
+      const cwd = root
 
-    // Check for dependencies audit
-    if (auditType === "all" || auditType === "dependencies") {
-      results.checks.push({
-        name: "Dependency Vulnerabilities",
-        description: "Check for known vulnerabilities in dependencies",
-        command: fix ? "npm audit fix" : "npm audit",
-        severityFilter: severity,
-        status: "pending",
-      })
-    }
-
-    // Check for secrets
-    if (auditType === "all" || auditType === "secrets") {
-      const secretPatterns = await scanForSecrets(cwd)
-      if (secretPatterns.length > 0) {
-        results.checks.push({
-          name: "Secret Detection",
-          description: "Scan for hardcoded secrets and API keys",
-          status: "failed",
-          findings: secretPatterns,
-        })
-        results.summary.failed++
-      } else {
-        results.checks.push({
-          name: "Secret Detection",
-          description: "Scan for hardcoded secrets and API keys",
-          status: "passed",
-        })
-        results.summary.passed++
+      const results: AuditResults = {
+        timestamp: new Date().toISOString(),
+        directory: cwd,
+        checks: [],
+        summary: {
+          passed: 0,
+          failed: 0,
+          warnings: 0,
+        },
       }
-    }
 
-    // Check for common code security issues
-    if (auditType === "all" || auditType === "code") {
-      const codeIssues = await scanCodeSecurity(cwd)
-      if (codeIssues.length > 0) {
+      // Check for dependencies audit
+      if (auditType === "all" || auditType === "dependencies") {
         results.checks.push({
-          name: "Code Security",
-          description: "Check for common security anti-patterns",
-          status: "warning",
-          findings: codeIssues,
+          name: "Dependency Vulnerabilities",
+          description: "Check for known vulnerabilities in dependencies",
+          command: fix ? "npm audit fix" : "npm audit",
+          severityFilter: severity,
+          status: "pending",
         })
-        results.summary.warnings++
-      } else {
-        results.checks.push({
-          name: "Code Security",
-          description: "Check for common security anti-patterns",
-          status: "passed",
-        })
-        results.summary.passed++
       }
-    }
 
-    // Generate recommendations
-    results.recommendations = generateRecommendations(results)
+      // Check for secrets
+      if (auditType === "all" || auditType === "secrets") {
+        const secretPatterns = await scanForSecrets(cwd)
+        if (secretPatterns.length > 0) {
+          results.checks.push({
+            name: "Secret Detection",
+            description: "Scan for hardcoded secrets and API keys",
+            status: "failed",
+            findings: secretPatterns,
+          })
+          results.summary.failed++
+        } else {
+          results.checks.push({
+            name: "Secret Detection",
+            description: "Scan for hardcoded secrets and API keys",
+            status: "passed",
+          })
+          results.summary.passed++
+        }
+      }
 
-    return JSON.stringify(results)
-  },
-})
+      // Check for common code security issues
+      if (auditType === "all" || auditType === "code") {
+        const codeIssues = await scanCodeSecurity(cwd)
+        if (codeIssues.length > 0) {
+          results.checks.push({
+            name: "Code Security",
+            description: "Check for common security anti-patterns",
+            status: "warning",
+            findings: codeIssues,
+          })
+          results.summary.warnings++
+        } else {
+          results.checks.push({
+            name: "Code Security",
+            description: "Check for common security anti-patterns",
+            status: "passed",
+          })
+          results.summary.passed++
+        }
+      }
 
-export default securityAuditTool
+      // Generate recommendations
+      results.recommendations = generateRecommendations(results)
+
+      return { content: JSON.stringify(results) }
+    },
+  }
+}
 
 interface AuditCheck {
   name: string

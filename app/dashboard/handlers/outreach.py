@@ -14,11 +14,13 @@ from app.config.defaults import load_outreach
 from app.dashboard.http import Request, Response
 from app.dashboard.json_utils import to_jsonable
 from app.dashboard.router import Handler
+from app.opportunities.ai import AiCallBudget
 from app.outreach import service
 from app.outreach.compliance import is_valid_email
 from app.outreach.followups import followup_settings
 from app.outreach.models import CampaignStatus, Draft
 from app.outreach.store import OutreachStore
+from app.sales import service as sales_service
 
 if TYPE_CHECKING:
     from app.dashboard.app import DashboardApp
@@ -74,10 +76,22 @@ def _business_name(repository: Any, business_id: int | None) -> str:
 
 
 def _draft_payload(
-    settings: Any, draft: Draft, *, business_name: str = ""
+    settings: Any,
+    draft: Draft,
+    *,
+    business_name: str = "",
+    outcome: Any = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = dict(to_jsonable(draft))
     payload["business_name"] = business_name or f"Business #{draft.business_id}"
+    # The payload already carries the full subject/body and the exact-version
+    # ``approved_content_hash``; the outcome block adds the manual meeting trail
+    # (or ``None`` when nothing has been recorded).
+    payload["outcome"] = (
+        None
+        if outcome is None
+        else {**to_jsonable(outcome), "stage": outcome.stage, "booked": outcome.booked}
+    )
     payload["preview"] = None
     if draft.recipient_email and is_valid_email(draft.recipient_email):
         message, problems = service.compose_outgoing(settings, draft)
@@ -181,6 +195,10 @@ def campaign_detail(app: DashboardApp) -> Handler:
             if campaign is None:
                 return Response.error(404, "campaign not found")
             drafts = store.list_drafts(campaign_id=campaign_id)
+            outcomes = {
+                outcome.draft_id: outcome
+                for outcome in store.list_outcomes(campaign_id=campaign_id)
+            }
             payload = {
                 **dict(to_jsonable(campaign)),
                 "drafts": [
@@ -188,6 +206,7 @@ def campaign_detail(app: DashboardApp) -> Handler:
                         app.engine_settings,
                         d,
                         business_name=_business_name(repository, d.business_id),
+                        outcome=outcomes.get(d.id),
                     )
                     for d in drafts
                 ],
@@ -250,6 +269,52 @@ def generate_drafts(app: DashboardApp) -> Handler:
     return handler
 
 
+def generate_sales_drafts(app: DashboardApp) -> Handler:
+    """Generate grounded sales-engine drafts (evidence + psychology) for a campaign.
+
+    Separate from the plain ``generate_drafts`` endpoint: this runs the
+    ``app.sales`` path, which builds an evidence-grounded brief, selects
+    psychology principles conservatively and records the analysis with the draft.
+    It never sends anything.
+    """
+    def handler(request: Request) -> Response:
+        campaign_id = _path_id(request)
+        if campaign_id < 0:
+            return Response.error(400, "invalid campaign id")
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        business_ids = _int_ids(payload.get("business_ids"))
+        if not business_ids:
+            return Response.error(400, "business_ids must be a non-empty list")
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            if store.get_campaign(campaign_id) is None:
+                return Response.error(404, "campaign not found")
+            try:
+                results = sales_service.generate_sales_drafts(
+                    store,
+                    repository,
+                    app.engine_settings,
+                    campaign_id,
+                    business_ids,
+                    budget=AiCallBudget(app.engine_settings.ai_max_calls),
+                )
+            except ValueError as exc:
+                return Response.error(409, str(exc))
+            out = [
+                _draft_payload(
+                    app.engine_settings,
+                    r.draft,
+                    business_name=_business_name(repository, r.draft.business_id),
+                )
+                for r in results
+            ]
+        return Response.json({"drafts": out})
+
+    return handler
+
+
 def draft_detail(app: DashboardApp) -> Handler:
     def handler(request: Request) -> Response:
         draft_id = _path_id(request)
@@ -264,6 +329,7 @@ def draft_detail(app: DashboardApp) -> Handler:
                 app.engine_settings,
                 draft,
                 business_name=_business_name(repository, draft.business_id),
+                outcome=store.get_outcome(draft_id),
             )
         return Response.json(payload)
 
@@ -283,7 +349,9 @@ def set_recipient(app: DashboardApp) -> Handler:
         with app.open_engine() as repository:
             store = OutreachStore(repository.db)
             try:
-                draft = service.import_recipient(store, draft_id, email, source=source)
+                draft = service.import_recipient(
+                    store, draft_id, email, source=source, repository=repository
+                )
             except ValueError as exc:
                 return Response.error(400, str(exc))
             except LookupError:
@@ -698,6 +766,98 @@ def withdraw_permission_endpoint(app: DashboardApp) -> Handler:
     return handler
 
 
+def record_outcome(app: DashboardApp) -> Handler:
+    """Record one manual outcome step for a sent/replied draft.
+
+    Stages are explicit and ordered by :mod:`app.outreach.service`: BOOKED,
+    then ATTENDED or NO_SHOW, then CONVERTED or NOT_CONVERTED. An email send
+    never calls this endpoint, so no booking is ever inferred from a send.
+    """
+
+    def handler(request: Request) -> Response:
+        draft_id = _path_id(request)
+        if draft_id < 0:
+            return Response.error(400, "invalid draft id")
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        stage = str(payload.get("stage", "")).strip().upper()
+        evidence = str(payload.get("evidence", "")).strip()
+        evidence_source = str(payload.get("evidence_source", "")).strip()
+        occurred_at = str(payload.get("occurred_at", "")).strip()
+        notes = str(payload.get("notes", "")).strip()
+        recorded_by = str(payload.get("recorded_by", "")).strip()
+        try:
+            with app.open_engine() as repository:
+                store = OutreachStore(repository.db)
+                if stage == "BOOKED":
+                    outcome = service.record_booking(
+                        store,
+                        draft_id,
+                        evidence=evidence,
+                        evidence_source=evidence_source,
+                        occurred_at=occurred_at,
+                        notes=notes,
+                        recorded_by=recorded_by,
+                    )
+                elif stage in ("ATTENDED", "NO_SHOW"):
+                    outcome = service.record_attendance(
+                        store,
+                        draft_id,
+                        attended=stage == "ATTENDED",
+                        occurred_at=occurred_at,
+                        notes=notes,
+                        recorded_by=recorded_by,
+                    )
+                elif stage in ("CONVERTED", "NOT_CONVERTED"):
+                    outcome = service.record_conversion(
+                        store,
+                        draft_id,
+                        converted=stage == "CONVERTED",
+                        occurred_at=occurred_at,
+                        notes=notes,
+                        recorded_by=recorded_by,
+                    )
+                else:
+                    return Response.error(
+                        400,
+                        "stage must be BOOKED, ATTENDED, NO_SHOW, CONVERTED "
+                        "or NOT_CONVERTED",
+                    )
+        except LookupError:
+            return Response.error(404, "draft not found")
+        except ValueError as exc:
+            return Response.error(409, str(exc))
+        return Response.json(
+            {**to_jsonable(outcome), "stage": outcome.stage, "booked": outcome.booked},
+            status=201,
+        )
+
+    return handler
+
+
+def list_outcomes(app: DashboardApp) -> Handler:
+    def handler(request: Request) -> Response:
+        campaign_id = _path_id(request)
+        if campaign_id < 0:
+            return Response.error(400, "invalid campaign id")
+        with app.open_engine() as repository:
+            store = OutreachStore(repository.db)
+            if store.get_campaign(campaign_id) is None:
+                return Response.error(404, "campaign not found")
+            outcomes = store.list_outcomes(campaign_id=campaign_id)
+        return Response.json(
+            {
+                "outcomes": [
+                    {**to_jsonable(o), "stage": o.stage, "booked": o.booked}
+                    for o in outcomes
+                ]
+            }
+        )
+
+    return handler
+
+
 def register(router: Router, app: DashboardApp) -> None:
     router.get("/api/outreach/config", app.guard(outreach_config(app)))
     router.get("/api/outreach/campaigns", app.guard(list_campaigns(app)))
@@ -722,10 +882,22 @@ def register(router: Router, app: DashboardApp) -> None:
         app.guard(generate_drafts(app), csrf=True),
     )
     router.post(
+        "/api/outreach/campaigns/{id}/sales-drafts",
+        app.guard(generate_sales_drafts(app), csrf=True),
+    )
+    router.post(
         "/api/outreach/campaigns/{id}/send",
         app.guard(send_campaign(app), csrf=True),
     )
     router.get("/api/outreach/drafts/{id}", app.guard(draft_detail(app)))
+    router.post(
+        "/api/outreach/drafts/{id}/outcome",
+        app.guard(record_outcome(app), csrf=True),
+    )
+    router.get(
+        "/api/outreach/campaigns/{id}/outcomes",
+        app.guard(list_outcomes(app)),
+    )
     router.post(
         "/api/outreach/drafts/{id}/recipient",
         app.guard(set_recipient(app), csrf=True),

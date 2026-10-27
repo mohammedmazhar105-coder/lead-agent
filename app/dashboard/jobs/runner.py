@@ -58,8 +58,19 @@ class JobRunner:
         *,
         max_workers: int = 2,
         handlers: dict[str, JobFunc] | None = None,
+        recover_interrupted: bool = True,
     ) -> None:
         self._store = store
+        # A fresh process owns no in-flight threads, so any QUEUED/RUNNING row
+        # is orphaned work from a previous process. Fail it honestly instead of
+        # leaving the dashboard showing a job that can never finish. Do this
+        # before the executor accepts submissions.
+        if recover_interrupted:
+            recovered = store.recover_interrupted()
+            if recovered:
+                logger.warning(
+                    "dashboard.jobs_recovered_interrupted count=%s", recovered
+                )
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, int(max_workers)), thread_name_prefix="dashboard-job"
         )
@@ -74,6 +85,14 @@ class JobRunner:
         return sorted(self._handlers)
 
     def submit(self, job_type: str, params: dict[str, Any] | None = None) -> Job:
+        if not self._store.owns_jobs:
+            # Only the process holding the cross-process job lock may run
+            # jobs. Without this, a second dashboard pointed at the same jobs
+            # database could execute (or re-run) the same work concurrently.
+            raise RuntimeError(
+                "this dashboard does not own the jobs database; "
+                "start jobs from the owning dashboard"
+            )
         if job_type not in self._handlers:
             raise ValueError(f"unknown job type: {job_type!r}")
         payload = dict(params or {})

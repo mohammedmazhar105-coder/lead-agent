@@ -5,9 +5,83 @@ from __future__ import annotations
 # On-disk schema version, recorded in SQLite's ``user_version`` pragma by
 # :class:`app.database.db.Database`. Bump when ``SCHEMA_SQL`` or a migration
 # changes the layout so a stale database is detected instead of misread.
-SCHEMA_VERSION = 3
+# v4: added ``contacts`` and ``contact_discoveries`` (email discovery).
+# v5: added ``outreach_drafts.analysis_json`` (grounded sales strategy/analysis).
+# v6: added ``outreach_drafts.approved_content_hash`` (exact-version approval).
+# v7: added ``outreach_outcomes`` (manual booking/attendance/conversion record).
+SCHEMA_VERSION = 7
 
-SCHEMA_SQL = """
+# The current ``outreach_drafts`` table and its indexes are defined once here.
+# ``SCHEMA_SQL`` splices them in below, and :mod:`app.database.db` reuses
+# :func:`outreach_drafts_ddl` to rebuild the table inside an explicit SQLite
+# transaction during a concurrent migration (``executescript`` cannot be used
+# there because it commits any open transaction first). ``__TABLE__`` is a
+# placeholder so the rebuild can create the identical table under a temporary
+# name before promoting it.
+_OUTREACH_DRAFTS_TABLE = """CREATE TABLE IF NOT EXISTS __TABLE__ (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id          INTEGER NOT NULL
+        REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
+    business_id          INTEGER NOT NULL
+        REFERENCES businesses(id) ON DELETE CASCADE,
+    recipient_email      TEXT NOT NULL DEFAULT '',
+    recipient_email_norm TEXT NOT NULL DEFAULT '',
+    recipient_source     TEXT NOT NULL DEFAULT '',
+    subject              TEXT NOT NULL DEFAULT '',
+    body                 TEXT NOT NULL DEFAULT '',
+    status               TEXT NOT NULL CHECK (
+        status IN ('DRAFT','QUEUED','APPROVED','REJECTED','SENT','FAILED',
+                   'SUPPRESSED','REPLIED','BOUNCED')),
+    model                TEXT NOT NULL DEFAULT '',
+    confidence           TEXT NOT NULL CHECK (
+        confidence IN ('VERIFIED','INFERRED','UNKNOWN')),
+    weakness_summary     TEXT NOT NULL DEFAULT '',
+    evidence_json        TEXT NOT NULL DEFAULT '[]',
+    validation_json      TEXT NOT NULL DEFAULT '[]',
+    ungrounded_json      TEXT NOT NULL DEFAULT '[]',
+    analysis_json        TEXT NOT NULL DEFAULT '{}',
+    created_at           TEXT NOT NULL DEFAULT '',
+    updated_at           TEXT NOT NULL DEFAULT '',
+    approved_at          TEXT NOT NULL DEFAULT '',
+    approved_content_hash TEXT NOT NULL DEFAULT '',
+    sent_at              TEXT NOT NULL DEFAULT '',
+    edited_at            TEXT NOT NULL DEFAULT '',
+    queued_at            TEXT NOT NULL DEFAULT '',
+    replied_at           TEXT NOT NULL DEFAULT '',
+    bounced_at           TEXT NOT NULL DEFAULT '',
+    step                 INTEGER NOT NULL DEFAULT 0,
+    follow_up_of         INTEGER,
+    due_at               TEXT NOT NULL DEFAULT '',
+    purpose              TEXT NOT NULL DEFAULT 'MARKETING' CHECK (
+        purpose IN ('MARKETING','TRANSACTIONAL')),
+    UNIQUE (campaign_id, business_id, step)
+)"""
+
+_OUTREACH_DRAFTS_INDEXES = """CREATE INDEX IF NOT EXISTS idx_outreach_drafts_campaign
+    ON outreach_drafts(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_status
+    ON outreach_drafts(status);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_business
+    ON outreach_drafts(business_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_drafts_follow_up
+    ON outreach_drafts(follow_up_of);"""
+
+
+def outreach_drafts_ddl(table: str = "outreach_drafts") -> str:
+    """Return the current ``outreach_drafts`` CREATE TABLE for ``table``."""
+    return _OUTREACH_DRAFTS_TABLE.replace("__TABLE__", table)
+
+
+def outreach_drafts_index_statements() -> tuple[str, ...]:
+    """Return the ``outreach_drafts`` index DDL as individual statements."""
+    return tuple(
+        statement.strip()
+        for statement in _OUTREACH_DRAFTS_INDEXES.split(";")
+        if statement.strip()
+    )
+
+
+_SCHEMA_TEMPLATE = """
 CREATE TABLE IF NOT EXISTS businesses (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL DEFAULT '',
@@ -124,6 +198,51 @@ CREATE TABLE IF NOT EXISTS research_outcomes (
 CREATE INDEX IF NOT EXISTS idx_research_outcomes_business
     ON research_outcomes(business_id);
 
+-- --- Contact discovery: decision-makers and public-source emails ----------
+-- Read-mostly data written only by the contact discovery service. No email
+-- is ever invented: VERIFIED means "observed published on a named source"
+-- (see the evidence quote), INFERRED marks pattern/provider suggestions that
+-- require review, INVALID marks addresses reported unusable. Unknown/invalid
+-- addresses are never used as outreach recipients.
+
+CREATE TABLE IF NOT EXISTS contacts (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id        INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    full_name          TEXT NOT NULL DEFAULT '',
+    name_norm          TEXT NOT NULL DEFAULT '',
+    title              TEXT NOT NULL DEFAULT '',
+    role_tier          INTEGER NOT NULL DEFAULT 6,
+    company_affiliation TEXT NOT NULL DEFAULT '',
+    email              TEXT NOT NULL DEFAULT '',
+    email_norm         TEXT NOT NULL DEFAULT '',
+    email_status       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        email_status IN ('VERIFIED','INFERRED','UNKNOWN','INVALID')),
+    confidence         TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        confidence IN ('VERIFIED','INFERRED','UNKNOWN')),
+    provider           TEXT NOT NULL DEFAULT 'website',
+    source_url         TEXT NOT NULL DEFAULT '',
+    evidence           TEXT NOT NULL DEFAULT '',
+    checked_at         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_identity
+    ON contacts(business_id, name_norm, email_norm);
+CREATE INDEX IF NOT EXISTS idx_contacts_business ON contacts(business_id);
+CREATE INDEX IF NOT EXISTS idx_contacts_email ON contacts(email_norm);
+
+CREATE TABLE IF NOT EXISTS contact_discoveries (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    business_id    INTEGER NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+    provider       TEXT NOT NULL DEFAULT '',
+    reason         TEXT NOT NULL DEFAULT '',
+    contacts_found INTEGER NOT NULL DEFAULT 0,
+    emails_found   INTEGER NOT NULL DEFAULT 0,
+    checked_at     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_contact_discoveries_business
+    ON contact_discoveries(business_id);
+
 -- --- Outreach: email research, drafting, review/approval and sending -------
 -- Draft-first by design: rows are created, reviewed and approved locally.
 -- Nothing here sends on its own; sending is an explicit, audited action that
@@ -146,50 +265,37 @@ CREATE TABLE IF NOT EXISTS outreach_campaigns (
     updated_at    TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS outreach_drafts (
-    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
-    campaign_id          INTEGER NOT NULL
+__OUTREACH_DRAFTS_BLOCK__
+
+-- Manually recorded meeting/outcome trail for a sent draft. No calendar, CRM
+-- or inbound-mail integration exists, so every row is operator-entered with a
+-- reference. UNKNOWN attendance/conversion means "not recorded", never "no".
+CREATE TABLE IF NOT EXISTS outreach_outcomes (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft_id         INTEGER NOT NULL UNIQUE
+        REFERENCES outreach_drafts(id) ON DELETE CASCADE,
+    campaign_id      INTEGER NOT NULL
         REFERENCES outreach_campaigns(id) ON DELETE CASCADE,
-    business_id          INTEGER NOT NULL
+    business_id      INTEGER NOT NULL
         REFERENCES businesses(id) ON DELETE CASCADE,
-    recipient_email      TEXT NOT NULL DEFAULT '',
-    recipient_email_norm TEXT NOT NULL DEFAULT '',
-    recipient_source     TEXT NOT NULL DEFAULT '',
-    subject              TEXT NOT NULL DEFAULT '',
-    body                 TEXT NOT NULL DEFAULT '',
-    status               TEXT NOT NULL CHECK (
-        status IN ('DRAFT','QUEUED','APPROVED','REJECTED','SENT','FAILED',
-                   'SUPPRESSED','REPLIED','BOUNCED')),
-    model                TEXT NOT NULL DEFAULT '',
-    confidence           TEXT NOT NULL CHECK (
-        confidence IN ('VERIFIED','INFERRED','UNKNOWN')),
-    weakness_summary     TEXT NOT NULL DEFAULT '',
-    evidence_json        TEXT NOT NULL DEFAULT '[]',
-    validation_json      TEXT NOT NULL DEFAULT '[]',
-    ungrounded_json      TEXT NOT NULL DEFAULT '[]',
-    created_at           TEXT NOT NULL DEFAULT '',
-    updated_at           TEXT NOT NULL DEFAULT '',
-    approved_at          TEXT NOT NULL DEFAULT '',
-    sent_at              TEXT NOT NULL DEFAULT '',
-    edited_at            TEXT NOT NULL DEFAULT '',
-    queued_at            TEXT NOT NULL DEFAULT '',
-    replied_at           TEXT NOT NULL DEFAULT '',
-    bounced_at           TEXT NOT NULL DEFAULT '',
-    step                 INTEGER NOT NULL DEFAULT 0,
-    follow_up_of         INTEGER,
-    due_at               TEXT NOT NULL DEFAULT '',
-    purpose              TEXT NOT NULL DEFAULT 'MARKETING' CHECK (
-        purpose IN ('MARKETING','TRANSACTIONAL')),
-    UNIQUE (campaign_id, business_id, step)
+    booked_at        TEXT NOT NULL DEFAULT '',
+    booking_evidence TEXT NOT NULL DEFAULT '',
+    booking_source   TEXT NOT NULL DEFAULT '',
+    attendance       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        attendance IN ('UNKNOWN','ATTENDED','NO_SHOW')),
+    attended_at      TEXT NOT NULL DEFAULT '',
+    conversion       TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (
+        conversion IN ('UNKNOWN','CONVERTED','NOT_CONVERTED')),
+    converted_at     TEXT NOT NULL DEFAULT '',
+    notes            TEXT NOT NULL DEFAULT '',
+    recorded_by      TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL DEFAULT '',
+    updated_at       TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_outreach_drafts_campaign
-    ON outreach_drafts(campaign_id);
-CREATE INDEX IF NOT EXISTS idx_outreach_drafts_status
-    ON outreach_drafts(status);
-CREATE INDEX IF NOT EXISTS idx_outreach_drafts_business
-    ON outreach_drafts(business_id);
-CREATE INDEX IF NOT EXISTS idx_outreach_drafts_follow_up
-    ON outreach_drafts(follow_up_of);
+CREATE INDEX IF NOT EXISTS idx_outreach_outcomes_campaign
+    ON outreach_outcomes(campaign_id);
+CREATE INDEX IF NOT EXISTS idx_outreach_outcomes_business
+    ON outreach_outcomes(business_id);
 
 CREATE TABLE IF NOT EXISTS outreach_suppression (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -248,3 +354,18 @@ CREATE TABLE IF NOT EXISTS outreach_audit (
 CREATE INDEX IF NOT EXISTS idx_outreach_audit_entity
     ON outreach_audit(entity_type, entity_id);
 """
+
+# Splice the single-source drafts DDL back into the full schema. The rebuild
+# helper and this composition share ``_OUTREACH_DRAFTS_TABLE`` so the current
+# layout can never drift between fresh creation and migration.
+SCHEMA_SQL = _SCHEMA_TEMPLATE.replace(
+    "__OUTREACH_DRAFTS_BLOCK__",
+    outreach_drafts_ddl() + ";\n" + _OUTREACH_DRAFTS_INDEXES,
+)
+
+__all__ = [
+    "SCHEMA_SQL",
+    "SCHEMA_VERSION",
+    "outreach_drafts_ddl",
+    "outreach_drafts_index_statements",
+]

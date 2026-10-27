@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config.settings import Settings
+from app.contacts import summarize_contacts
 from app.dashboard import __version__
 from app.dashboard.config import DashboardSettings
 from app.dashboard.jobs.store import JobStore
@@ -23,6 +24,8 @@ from app.dashboard.queries import (
 from app.database.repository import Repository
 from app.discovery.registry import known_providers
 from app.models import AnalysisType
+from app.opportunities.ai import is_local_endpoint
+from app.profile import build_business_profile
 
 _CLASSIFICATION_ORDER = ["HOT", "WARM", "POSSIBLE", "LOW PRIORITY"]
 
@@ -73,13 +76,22 @@ def business_list(repository: Repository, params: dict[str, Any]) -> dict[str, A
     }
 
 
-def business_detail(repository: Repository, business_id: int) -> dict[str, Any] | None:
+def business_detail(
+    repository: Repository,
+    business_id: int,
+    *,
+    freshness_seconds: int | None = None,
+) -> dict[str, Any] | None:
     business = repository.get_business(business_id)
     if business is None:
         return None
     score = repository.latest_score(business_id)
     rule_analysis = repository.opportunity_for(business_id, AnalysisType.RULE)
     ai_analysis = repository.opportunity_for(business_id, AnalysisType.AI)
+    contacts = repository.contacts_for(business_id)
+    contact_run = repository.latest_contact_run(business_id)
+    if freshness_seconds is None:
+        freshness_seconds = Settings().contacts_freshness_seconds
     return {
         "business": business,
         "score": score,
@@ -89,6 +101,14 @@ def business_detail(repository: Repository, business_id: int) -> dict[str, Any] 
         "sources": repository.sources_for(business_id),
         "research": repository.research_outcomes_for(business_id),
         "analysis": {"rule": rule_analysis, "ai": ai_analysis},
+        # Evidence-classified profile (VERIFIED/INFERRED/UNKNOWN + gaps).
+        "profile": build_business_profile(repository, business_id),
+        # Decision-maker/email discovery: contacts plus the display status
+        # (Found / Inferred / Not Found / Needs Review / Pending + stale).
+        "contacts": contacts,
+        "contact_summary": summarize_contacts(
+            contacts, contact_run, freshness_seconds=freshness_seconds
+        ),
     }
 
 
@@ -131,6 +151,9 @@ def health(
         "ai": {
             "enabled": settings.ai_enabled,
             "base_url": settings.ai_base_url,
+            # Local/free-only is the project invariant. Surface whether the
+            # configured endpoint is local so an operator can spot drift.
+            "local_endpoint": is_local_endpoint(settings.ai_base_url),
             "model": settings.ai_model,
             "small_model": settings.ai_small_model,
             "max_calls": settings.ai_max_calls,
@@ -153,6 +176,7 @@ def probe_ai(settings: Settings) -> dict[str, Any]:
     info: dict[str, Any] = {
         "enabled": settings.ai_enabled,
         "base_url": settings.ai_base_url,
+        "local_endpoint": is_local_endpoint(settings.ai_base_url),
         "model": settings.ai_model,
         "small_model": settings.ai_small_model,
         "reachable": False,

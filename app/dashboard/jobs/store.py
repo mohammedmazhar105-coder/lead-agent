@@ -7,13 +7,24 @@ engine schema is never touched and progress survives page reloads / restarts.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
 import threading
+import time
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from app.dashboard.jobs.model import Job, JobStatus
 from app.database.repository import utc_now
+from app.logging_utils import get_logger
+
+logger = get_logger(__name__)
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -35,20 +46,155 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
 """
 
 
+def _lock_handle(handle: IO[bytes]) -> None:
+    """Take a non-blocking exclusive lock on the first byte of ``handle``."""
+    if sys.platform == "win32":
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_handle(handle: IO[bytes]) -> None:
+    if sys.platform == "win32":
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _safe_rollback(connection: sqlite3.Connection) -> None:
+    """Best-effort rollback; a locked database can refuse even this."""
+    try:
+        connection.rollback()
+    except sqlite3.Error:
+        pass
+
+
+def _create_schema(connection: sqlite3.Connection) -> None:
+    """Create the schema, retrying while another startup holds a write lock.
+
+    Two dashboards can start at the same instant and both need the schema.
+    SQLite's busy timeout covers most contention, but a losing connection can
+    also fail (or fail to roll back) with ``database is locked``, so retry
+    briefly. This runs before any journal-mode change: the schema is required,
+    while WAL is only an optimisation.
+    """
+    for attempt in range(100):
+        try:
+            connection.executescript(_SCHEMA)
+            connection.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            _safe_rollback(connection)
+            if "locked" not in str(exc) or attempt == 99:
+                raise
+            time.sleep(0.05)
+
+
+def _initialize(connection: sqlite3.Connection, *, owns_jobs: bool) -> None:
+    connection.execute("PRAGMA busy_timeout = 5000")
+    _create_schema(connection)
+    if not owns_jobs:
+        # A loser must not force a mode change on a database another process
+        # is opening.
+        return
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.commit()
+    except sqlite3.OperationalError as exc:
+        _safe_rollback(connection)
+        if "locked" not in str(exc):
+            raise
+        # Another startup still holds a lock. The schema is usable in the
+        # default journal mode, so do not turn a transient race into a failed
+        # dashboard start; WAL will be retried by the next owner.
+        logger.warning("dashboard.jobs_wal_switch_deferred")
+
+
+class _JobStoreLock:
+    """Cross-process advisory lock marking the owning job-store process.
+
+    Recovering ``QUEUED``/``RUNNING`` rows is only safe in the one process that
+    may run them. A lock file beside the jobs database gives every process a
+    cheap, OS-enforced way to prove it is that process. The lock is held for
+    the lifetime of the store and released when it closes (or when the process
+    dies, which is exactly the crash case recovery exists for).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._handle: IO[bytes] | None = None
+        self.owns = False
+
+    def acquire(self) -> bool:
+        try:
+            handle = open(self._path, "a+b")
+        except OSError:
+            logger.warning("dashboard.jobs_lock_open_failed path=%s", self._path)
+            return False
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                # Some platforms cannot lock past EOF; make the byte real.
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            _lock_handle(handle)
+        except OSError:
+            handle.close()
+            return False
+        self._handle = handle
+        self.owns = True
+        return True
+
+    def release(self) -> None:
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
+        self.owns = False
+        try:
+            _unlock_handle(handle)
+        except OSError:
+            pass
+        finally:
+            handle.close()
+
+
 class JobStore:
     """Thread-safe job persistence."""
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._connection = sqlite3.connect(str(self.path), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA journal_mode = WAL")
-        self._connection.execute("PRAGMA busy_timeout = 5000")
-        self._lock = threading.Lock()
-        with self._lock:
-            self._connection.executescript(_SCHEMA)
-            self._connection.commit()
+        # An in-memory store cannot be shared across processes, so it is always
+        # its own owner. File stores must win the cross-process lock.
+        self._job_lock = _JobStoreLock(
+            self.path.with_name(self.path.name + ".lock")
+        )
+        if str(self.path) == ":memory:":
+            self._job_lock.owns = True
+        else:
+            self._job_lock.acquire()
+        self._owns_jobs = self._job_lock.owns
+        try:
+            self._connection = sqlite3.connect(
+                str(self.path), check_same_thread=False, timeout=5.0
+            )
+            self._connection.row_factory = sqlite3.Row
+            self._lock = threading.Lock()
+            _initialize(self._connection, owns_jobs=self._owns_jobs)
+        except Exception:
+            connection = getattr(self, "_connection", None)
+            if connection is not None:
+                connection.close()
+            self._job_lock.release()
+            raise
+
+    @property
+    def owns_jobs(self) -> bool:
+        """Whether this process may recover (and thus run) this store's jobs."""
+        return self._owns_jobs
 
     def create(
         self, job_id: str, job_type: str, params: dict[str, Any] | None = None
@@ -139,6 +285,41 @@ class JobStore:
             ).fetchone()
         return bool(row and row["cancel_requested"])
 
+    def recover_interrupted(self) -> int:
+        """Fail jobs left non-terminal by a previous process.
+
+        The runner calls this once, before accepting new work, because a
+        ``QUEUED``/``RUNNING`` row at process start can no longer make
+        progress: its thread pool died with the old process. Terminal rows are
+        never touched, so recovery is idempotent and cannot rewrite history.
+
+        Recovery is refused unless this store owns the cross-process job lock.
+        That is what keeps a second dashboard started against the same database
+        from marking the live owner's jobs as interrupted. If the owner is
+        still running, this returns ``0`` and changes nothing.
+        """
+        if not self._owns_jobs:
+            logger.info("dashboard.jobs_recovery_skipped reason=not_owner")
+            return 0
+        detail = "interrupted by process restart; re-run the job"
+        with self._lock:
+            cursor = self._connection.execute(
+                """
+                UPDATE jobs
+                   SET status = ?, error = ?, finished_at = ?
+                 WHERE status IN (?, ?)
+                """,
+                (
+                    str(JobStatus.FAILED),
+                    detail,
+                    utc_now(),
+                    str(JobStatus.QUEUED),
+                    str(JobStatus.RUNNING),
+                ),
+            )
+            self._connection.commit()
+        return cursor.rowcount
+
     def delete(self, job_id: str) -> bool:
         with self._lock:
             cursor = self._connection.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
@@ -148,6 +329,8 @@ class JobStore:
     def close(self) -> None:
         with self._lock:
             self._connection.close()
+        self._job_lock.release()
+        self._owns_jobs = False
 
 
 def _row_to_job(row: sqlite3.Row) -> Job:

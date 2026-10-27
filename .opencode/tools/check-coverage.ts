@@ -5,102 +5,114 @@
  * Supports common coverage report formats.
  */
 
-import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool"
 import * as path from "path"
 import * as fs from "fs"
+import type { ToolDefinition } from "../lib/opencode-v2.ts"
 
-const checkCoverageTool: ToolDefinition = tool({
-  description:
-    "Check test coverage against a threshold and identify files with low coverage. Reads coverage reports from common locations.",
-  args: {
-    threshold: tool.schema
-      .number()
-      .optional()
-      .describe("Minimum coverage percentage required (default: 80)"),
-    showUncovered: tool.schema
-      .boolean()
-      .optional()
-      .describe("Show list of uncovered files (default: true)"),
-    format: tool.schema
-      .enum(["summary", "detailed", "json"])
-      .optional()
-      .describe("Output format (default: summary)"),
-  },
-  async execute(args, context) {
-    const threshold = args.threshold ?? 80
-    const showUncovered = args.showUncovered ?? true
-    const format = args.format ?? "summary"
-    const cwd = context.worktree || context.directory
+export interface CheckCoverageInput {
+  threshold?: number
+  showUncovered?: boolean
+  format?: "summary" | "detailed" | "json"
+}
 
-    // Look for coverage reports
-    const coveragePaths = [
-      "coverage/coverage-summary.json",
-      "coverage/lcov-report/index.html",
-      "coverage/coverage-final.json",
-      ".nyc_output/coverage.json",
-    ]
+export function createCheckCoverageTool(root: string): ToolDefinition<CheckCoverageInput> {
+  return {
+    name: "check-coverage",
+    description:
+      "Check test coverage against a threshold and identify files with low coverage. Reads coverage reports from common locations.",
+    input: {
+      type: "object",
+      properties: {
+        threshold: {
+          type: "number",
+          description: "Minimum coverage percentage required (default: 80)",
+        },
+        showUncovered: {
+          type: "boolean",
+          description: "Show list of uncovered files (default: true)",
+        },
+        format: {
+          type: "string",
+          enum: ["summary", "detailed", "json"],
+          description: "Output format (default: summary)",
+        },
+      },
+      additionalProperties: false,
+    },
+    options: { codemode: true },
+    async execute(input) {
+      const threshold = input.threshold ?? 80
+      const showUncovered = input.showUncovered ?? true
+      const format = input.format ?? "summary"
+      const cwd = root
 
-    let coverageData: CoverageSummary | null = null
-    let coverageFile: string | null = null
+      // Look for coverage reports
+      const coveragePaths = [
+        "coverage/coverage-summary.json",
+        "coverage/lcov-report/index.html",
+        "coverage/coverage-final.json",
+        ".nyc_output/coverage.json",
+      ]
 
-    for (const coveragePath of coveragePaths) {
-      const fullPath = path.join(cwd, coveragePath)
-      if (fs.existsSync(fullPath) && coveragePath.endsWith(".json")) {
-        try {
-          const content = JSON.parse(fs.readFileSync(fullPath, "utf-8"))
-          coverageData = parseCoverageData(content)
-          coverageFile = coveragePath
-          break
-        } catch {
-          // Continue to next file
+      let coverageData: CoverageSummary | null = null
+      let coverageFile: string | null = null
+
+      for (const coveragePath of coveragePaths) {
+        const fullPath = path.join(cwd, coveragePath)
+        if (fs.existsSync(fullPath) && coveragePath.endsWith(".json")) {
+          try {
+            const content = JSON.parse(fs.readFileSync(fullPath, "utf-8"))
+            coverageData = parseCoverageData(content)
+            coverageFile = coveragePath
+            break
+          } catch {
+            // Continue to next path
+          }
         }
       }
-    }
 
-    if (!coverageData) {
-      return JSON.stringify({
-        success: false,
-        error: "No coverage report found",
-        suggestion:
-          "Run tests with coverage first: npm test -- --coverage",
-        searchedPaths: coveragePaths,
-      })
-    }
+      if (!coverageData) {
+        return {
+          content: JSON.stringify({
+            success: false,
+            error: "No coverage report found",
+            suggestion: "Run tests with coverage first: npm test -- --coverage",
+            searchedPaths: coveragePaths,
+          }),
+        }
+      }
 
-    const passed = coverageData.total.percentage >= threshold
-    const uncoveredFiles = coverageData.files.filter(
-      (f) => f.percentage < threshold
-    )
+      const passed = coverageData.total.percentage >= threshold
+      const uncoveredFiles = coverageData.files.filter((f) => f.percentage < threshold)
 
-    const result: CoverageResult = {
-      success: passed,
-      threshold,
-      coverageFile,
-      total: coverageData.total,
-      passed,
-    }
+      const result: CoverageResult = {
+        success: passed,
+        threshold,
+        coverageFile,
+        total: coverageData.total,
+        passed,
+      }
 
-    if (format === "detailed" || (showUncovered && uncoveredFiles.length > 0)) {
-      result.uncoveredFiles = uncoveredFiles.slice(0, 20) // Limit to 20 files
-      result.uncoveredCount = uncoveredFiles.length
-    }
+      if (format === "detailed" || (showUncovered && uncoveredFiles.length > 0)) {
+        result.uncoveredFiles = uncoveredFiles.slice(0, 20) // Limit to 20 files
+        result.uncoveredCount = uncoveredFiles.length
+      }
 
-    if (format === "json") {
-      result.rawData = coverageData
-    }
+      if (format === "json") {
+        result.rawData = coverageData
+      }
 
-    if (!passed) {
-      result.suggestion = `Coverage is ${coverageData.total.percentage.toFixed(1)}% which is below the ${threshold}% threshold. Focus on these files:\n${uncoveredFiles
-        .slice(0, 5)
-        .map((f) => `- ${f.file}: ${f.percentage.toFixed(1)}%`)
-        .join("\n")}`
-    }
+      if (!passed) {
+        result.suggestion = `Coverage is ${coverageData.total.percentage.toFixed(1)}% which is below the ${threshold}% threshold. Focus on these files:\n${uncoveredFiles
+          .slice(0, 5)
+          .map((f) => `- ${f.file}: ${f.percentage.toFixed(1)}%`)
+          .join("\n")}`
+      }
 
-    return JSON.stringify(result)
-  },
-})
-
-export default checkCoverageTool
+      return { content: JSON.stringify(result) }
+    },
+  }
+}
 
 interface CoverageSummary {
   total: {
@@ -144,9 +156,8 @@ function parseCoverageData(data: unknown): CoverageSummary {
             file: key,
             lines: fileData.lines.total,
             covered: fileData.lines.covered,
-            percentage: fileData.lines.total > 0
-              ? (fileData.lines.covered / fileData.lines.total) * 100
-              : 100,
+            percentage:
+              fileData.lines.total > 0 ? (fileData.lines.covered / fileData.lines.total) * 100 : 100,
           })
         }
       }

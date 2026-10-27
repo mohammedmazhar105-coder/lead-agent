@@ -15,10 +15,12 @@ from pathlib import Path
 
 from app.config.defaults import load_categories, load_packages, normalize_category
 from app.config.settings import Settings
+from app.contacts.service import discover_contacts
 from app.database.db import Database
 from app.database.repository import Repository
 from app.discovery.base import DiscoveryRequest, ingest_discovered
 from app.discovery.registry import get_provider, known_providers
+from app.discovery.selection import resolve_selection
 from app.exporters.csv_exporter import export_csv
 from app.exporters.json_exporter import export_json
 from app.exporters.leads import build_lead_rows
@@ -26,6 +28,9 @@ from app.logging_utils import get_logger
 from app.opportunities.ai import AiCallBudget
 from app.opportunities.analyze import analyze_business
 from app.research.service import research_business
+from app.sales.drafter import SalesDrafter, generate_sales_draft
+from app.sales.service import brief_confidence, build_brief_for_business
+from app.sales.strategy import summarize_brief
 from app.scoring.engine import score_business
 
 logger = get_logger(__name__)
@@ -73,6 +78,33 @@ def _build_parser() -> argparse.ArgumentParser:
     show = sub.add_parser("show", help="show one business with score and analysis")
     show.add_argument("--business-id", type=int, required=True)
 
+    evidence = sub.add_parser(
+        "evidence", help="show recorded signals and per-fact score contributions"
+    )
+    evidence.add_argument("--business-id", type=int, required=True)
+
+    contacts = sub.add_parser(
+        "contacts",
+        help="discover decision-maker contacts and public-source emails",
+    )
+    _target_args(contacts)
+    contacts.add_argument(
+        "--force",
+        action="store_true",
+        help="recheck even when recent results exist (manual recheck)",
+    )
+
+    sales = sub.add_parser(
+        "sales",
+        help="show the evidence-grounded sales brief and a dry template draft",
+    )
+    _target_args(sales)
+    sales.add_argument(
+        "--ai",
+        action="store_true",
+        help="use local AI drafting (must be enabled); default is the offline template",
+    )
+
     export = sub.add_parser("export", help="export scored leads")
     export.add_argument(
         "--format", choices=["csv", "json", "both"], default="csv", help="export format"
@@ -117,6 +149,9 @@ def _dispatch(args: argparse.Namespace, settings: Settings) -> int:
         "score": _cmd_score,
         "analyze": _cmd_analyze,
         "show": _cmd_show,
+        "evidence": _cmd_evidence,
+        "contacts": _cmd_contacts,
+        "sales": _cmd_sales,
         "export": _cmd_export,
         "packages": _cmd_packages,
     }
@@ -152,11 +187,14 @@ def _cmd_discover(args: argparse.Namespace, settings: Settings) -> int:
             file=sys.stderr,
         )
         return 2
-    provider_name = args.provider or settings.discovery_provider
-    if args.fixture:
-        settings = replace(settings, fixture_file=args.fixture)
-        if not args.provider:
-            provider_name = "fixture"
+    selection = resolve_selection(
+        provider=args.provider,
+        fixture=args.fixture,
+        configured_fixture=settings.fixture_file,
+    )
+    provider_name = selection.provider or settings.discovery_provider
+    if selection.fixture:
+        settings = replace(settings, fixture_file=selection.fixture)
     provider = get_provider(provider_name, settings)
     request = DiscoveryRequest(
         country=args.country,
@@ -325,6 +363,183 @@ def _cmd_show(args: argparse.Namespace, settings: Settings) -> int:
     finally:
         database.close()
     return 0
+
+
+def _excerpt(text: str, limit: int = 120) -> str:
+    """Single-line, console-safe excerpt of recorded evidence text."""
+    clean = " ".join(str(text).split())
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    clean = clean.encode(encoding, errors="replace").decode(encoding)
+    if len(clean) > limit:
+        return clean[: limit - 3] + "..."
+    return clean
+
+
+def _cmd_evidence(args: argparse.Namespace, settings: Settings) -> int:
+    """Read-only report: recorded signals plus per-fact score contributions."""
+    database, repository = _open_repository(settings)
+    try:
+        business = repository.get_business(args.business_id)
+        if business is None:
+            raise LookupError(f"business {args.business_id} not found")
+        assert business.id is not None
+        signals = repository.signals_for(business.id)
+        print(f"business_id={business.id} name={business.name!r}")
+        print(f"signals={len(signals)}")
+        for signal in signals:
+            print(
+                f"signal key={signal.key} confidence={signal.confidence} "
+                f"source={signal.source_type or '-'} "
+                f"evidence={_excerpt(signal.evidence)!r}"
+            )
+        score = repository.latest_score(business.id)
+        if score is None:
+            print("score none")
+        else:
+            print(
+                f"score total={score.total} classification={score.classification} "
+                f"fit={score.fit} complexity={score.complexity} "
+                f"automation={score.automation} buying={score.buying} "
+                f"scored_at={score.scored_at}"
+            )
+            for contribution in score.contributions:
+                print(
+                    f"contribution component={contribution.component} "
+                    f"key={contribution.key} points={contribution.points} "
+                    f"confidence={contribution.confidence} "
+                    f"evidence={_excerpt(contribution.evidence)!r}"
+                )
+    finally:
+        database.close()
+    return 0
+
+
+def _cmd_contacts(args: argparse.Namespace, settings: Settings) -> int:
+    """Run decision-maker/email discovery for the targeted businesses."""
+    failed = False
+    database, repository = _open_repository(settings)
+    try:
+        for business_id in _targets(args, repository):
+            try:
+                outcome = discover_contacts(
+                    repository, business_id, settings, force=args.force
+                )
+            except LookupError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one record must not abort the batch
+                detail = " ".join(str(exc).split()) or exc.__class__.__name__
+                print(
+                    f"business_id={business_id} contact_discovery_failed "
+                    f"error={detail}",
+                    file=sys.stderr,
+                )
+                logger.error(
+                    "cli.contacts_failed business_id=%s error=%s", business_id, detail
+                )
+                failed = True
+                continue
+
+            summary = outcome.summary
+            status = summary.status if summary is not None else "unknown"
+            if outcome.reason in ("no_website", "no_domain", "not_configured"):
+                print(f"business_id={business_id} skipped={outcome.reason}")
+            elif outcome.reason == "failure":
+                print(
+                    f"business_id={business_id} contact_discovery_failed "
+                    f"detail={outcome.detail or '-'}",
+                    file=sys.stderr,
+                )
+                failed = True
+            else:
+                # ok (fresh reuse included): one truthful key=value line.
+                print(
+                    f"business_id={business_id} provider={outcome.provider or '-'} "
+                    f"reason={outcome.reason} status={status} "
+                    f"contacts={outcome.contacts_stored} "
+                    f"emails={outcome.emails_found} pages={outcome.pages_fetched}"
+                )
+            for note in outcome.notes:
+                print(f"business_id={business_id} note={note}")
+    except LookupError:
+        raise
+    finally:
+        database.close()
+    return 1 if failed else 0
+
+
+def _cmd_sales(args: argparse.Namespace, settings: Settings) -> int:
+    """Show a prospect's evidence-grounded sales brief and a dry template draft.
+
+    Read-only and offline by default: it prints the observation, the grounded
+    problem/opportunity, the selected psychology principles, the confidence and
+    any reasons to withhold, then a deterministic template draft. Nothing is
+    persisted and nothing is ever sent. ``--ai`` uses the local model only when
+    AI is explicitly enabled in configuration.
+    """
+    database, repository = _open_repository(settings)
+    failed = False
+    try:
+        for business_id in _targets(args, repository):
+            business = repository.get_business(business_id)
+            if business is None:
+                print(
+                    f"business_id={business_id} skipped=not_found", file=sys.stderr
+                )
+                failed = True
+                continue
+            brief = build_brief_for_business(repository, business, settings)
+            state = brief.observation.state
+            print(
+                f"business_id={business_id} {summarize_brief(brief)} "
+                f"confidence={brief_confidence(brief)}"
+            )
+            print(f"business_id={business_id} observation[{state}]={brief.observation.text}")
+            print(f"business_id={business_id} problem={brief.problem.text}")
+            if brief.recipient is not None:
+                print(
+                    f"business_id={business_id} recipient={brief.recipient.full_name or '-'} "
+                    f"title={brief.recipient.title or '-'} "
+                    f"email_status={brief.recipient.email_status} "
+                    f"contact_confidence={brief.contact_confidence}"
+                )
+            else:
+                print(f"business_id={business_id} recipient=- email_status=UNKNOWN")
+            for selection in brief.principles:
+                print(
+                    f"business_id={business_id} principle={selection.key} "
+                    f"rationale={selection.rationale}"
+                )
+            for reason in brief.withhold_reasons:
+                print(f"business_id={business_id} withhold={reason}")
+
+            drafter = (
+                SalesDrafter(settings, budget=AiCallBudget(settings.ai_max_calls))
+                if (args.ai and settings.ai_enabled)
+                else None
+            )
+            if args.ai and not settings.ai_enabled:
+                print(
+                    f"business_id={business_id} note=ai_disabled using_offline_template"
+                )
+            try:
+                draft = generate_sales_draft(brief, settings, drafter=drafter)
+            except ValueError as exc:
+                print(
+                    f"business_id={business_id} draft_failed error={exc}",
+                    file=sys.stderr,
+                )
+                failed = True
+                continue
+            print(f"business_id={business_id} draft_model={draft.model}")
+            print(f"business_id={business_id} subject={draft.subject}")
+            print(f"business_id={business_id} body_begin")
+            print(draft.body)
+            print(f"business_id={business_id} body_end")
+            for warning in draft.warnings:
+                print(f"business_id={business_id} warning={warning}")
+    finally:
+        database.close()
+    return 1 if failed else 0
 
 
 def _cmd_export(args: argparse.Namespace, settings: Settings) -> int:

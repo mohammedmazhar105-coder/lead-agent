@@ -5,70 +5,78 @@
  * Supports cross-platform command generation and error handling.
  */
 
-import { tool, type ToolDefinition } from "@opencode-ai/plugin/tool"
 import * as path from "path"
 import * as fs from "fs"
+import type { ToolDefinition } from "../lib/opencode-v2.ts"
 
 type Linter = "biome" | "eslint" | "ruff" | "pylint" | "golangci-lint"
 
-interface LintResult {
-  success: boolean
+export interface LintCheckInput {
+  target?: string
+  fix?: boolean
   linter?: Linter
-  command?: string
-  instructions?: string
-  message?: string
-  error?: string
 }
 
-const lintCheckTool: ToolDefinition = tool({
-  description:
-    "Detect linter for a target path and return command for check/fix runs. Supports cross-platform command generation.",
-  args: {
-    target: tool.schema
-      .string()
-      .optional()
-      .describe("File or directory to lint (default: current directory)"),
-    fix: tool.schema
-      .boolean()
-      .optional()
-      .describe("Enable auto-fix mode"),
-    linter: tool.schema
-      .enum(["biome", "eslint", "ruff", "pylint", "golangci-lint"])
-      .optional()
-      .describe("Optional linter override"),
-  },
-  async execute(args, context): Promise<string> {
-    try {
-      const cwd = context.worktree || context.directory
-      const target = args.target || "."
-      const fix = args.fix ?? false
-      const detected = args.linter || detectLinter(cwd)
+export function createLintCheckTool(root: string): ToolDefinition<LintCheckInput> {
+  return {
+    name: "lint-check",
+    description:
+      "Detect linter for a target path and return command for check/fix runs. Supports cross-platform command generation.",
+    input: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "File or directory to lint (default: current directory)",
+        },
+        fix: { type: "boolean", description: "Enable auto-fix mode" },
+        linter: {
+          type: "string",
+          enum: ["biome", "eslint", "ruff", "pylint", "golangci-lint"],
+          description: "Optional linter override",
+        },
+      },
+      additionalProperties: false,
+    },
+    options: { codemode: true },
+    async execute(input) {
+      try {
+        const cwd = root
+        const target = input.target || "."
+        const fix = input.fix ?? false
+        const detected = input.linter || detectLinter(cwd)
 
-      const command = buildLintCommand(detected, target, fix)
-      return JSON.stringify({
-        success: true,
-        linter: detected,
-        command,
-        instructions: `Run this command:\n\n${command}`,
-        platform: process.platform,
-        fixMode: fix,
-      })
-    } catch (error: unknown) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      return JSON.stringify({
-        success: false,
-        error: `Failed to detect linter: ${errorMessage}`,
-        target: args.target,
-      })
-    }
-  },
-})
-
-export default lintCheckTool
+        const command = buildLintCommand(detected, target, fix)
+        return {
+          content: JSON.stringify({
+            success: true,
+            linter: detected,
+            command,
+            instructions: `Run this command:\n\n${command}`,
+            platform: process.platform,
+            fixMode: fix,
+          }),
+        }
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : String(error)
+        return {
+          content: JSON.stringify({
+            success: false,
+            error: `Failed to detect linter: ${errorMessage}`,
+            target: input.target,
+          }),
+        }
+      }
+    },
+  }
+}
 
 function detectLinter(cwd: string): Linter {
   // Check for Biome config
-  if (fs.existsSync(path.join(cwd, "biome.json")) || fs.existsSync(path.join(cwd, "biome.jsonc"))) {
+  if (
+    fs.existsSync(path.join(cwd, "biome.json")) ||
+    fs.existsSync(path.join(cwd, "biome.jsonc"))
+  ) {
     return "biome"
   }
 
@@ -97,7 +105,10 @@ function detectLinter(cwd: string): Linter {
   }
 
   // Check for Go linter
-  if (fs.existsSync(path.join(cwd, ".golangci.yml")) || fs.existsSync(path.join(cwd, ".golangci.yaml"))) {
+  if (
+    fs.existsSync(path.join(cwd, ".golangci.yml")) ||
+    fs.existsSync(path.join(cwd, ".golangci.yaml"))
+  ) {
     return "golangci-lint"
   }
 
@@ -108,7 +119,7 @@ function detectLinter(cwd: string): Linter {
 function buildLintCommand(linter: Linter, target: string, fix: boolean): string {
   // Normalize target path for cross-platform compatibility
   const normalizedTarget = path.normalize(target)
-  
+
   // Build command based on linter and platform
   const commands: Record<Linter, string> = {
     biome: `npx @biomejs/biome lint${fix ? " --write" : ""} ${normalizedTarget}`,

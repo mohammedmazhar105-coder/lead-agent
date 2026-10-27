@@ -396,8 +396,9 @@ async function renderProspects() {
   const scoreSel = el("button", { class: "btn primary", text: "Score selected" });
   const analyzeSel = el("button", { class: "btn", text: "Analyze selected" });
   const researchSel = el("button", { class: "btn", text: "Research selected" });
+  const contactsSel = el("button", { class: "btn", text: "Find contacts" });
   const clearSel = el("button", { class: "btn", text: "Clear selection" });
-  const selBar = el("div", { class: "toolbar selection-bar" }, selInfo, scoreSel, analyzeSel, researchSel, clearSel);
+  const selBar = el("div", { class: "toolbar selection-bar" }, selInfo, scoreSel, analyzeSel, researchSel, contactsSel, clearSel);
 
   const toolbar = el("div", { class: "toolbar" },
     el("div", { class: "field grow" }, el("label", { text: "Search" }), search),
@@ -411,7 +412,7 @@ async function renderProspects() {
 
   function updateSel() {
     selInfo.textContent = selected.size + " selected";
-    for (const btn of [scoreSel, analyzeSel, researchSel, clearSel]) btn.disabled = selected.size === 0;
+    for (const btn of [scoreSel, analyzeSel, researchSel, contactsSel, clearSel]) btn.disabled = selected.size === 0;
   }
   updateSel();
 
@@ -429,6 +430,7 @@ async function renderProspects() {
   scoreSel.addEventListener("click", () => selectionAction("Score the " + selected.size + " selected businesses?", "/api/score"));
   analyzeSel.addEventListener("click", () => selectionAction("Run rule-based analysis on the selected businesses?", "/api/analyze"));
   researchSel.addEventListener("click", () => selectionAction("Research the selected businesses with a website? This fetches external sites.", "/api/research"));
+  contactsSel.addEventListener("click", () => selectionAction("Find contacts for the selected businesses? This fetches their public websites.", "/api/contacts"));
   clearSel.addEventListener("click", () => { selected.clear(); load(); });
 
   let debounce = null;
@@ -562,14 +564,17 @@ async function openDrawer(id) {
   );
 
   const scoreBox = el("div", { class: "section" });
+  const profileBox = el("div", { class: "section" });
   const analysisBox = el("div", { class: "section" });
   const signalBox = el("div", { class: "section" });
   const researchBox = el("div", { class: "section" });
+  const contactBox = el("div", { class: "section" });
 
   const scoreBtn = el("button", { class: "btn primary", text: "Score now" });
   const ruleBtn = el("button", { class: "btn", text: "Analyze (rules)" });
   const aiBtn = el("button", { class: "btn", text: "Analyze (AI)" });
-  const actions = el("div", { class: "toolbar" }, scoreBtn, ruleBtn, aiBtn);
+  const contactsBtn = el("button", { class: "btn", text: "Find contacts" });
+  const actions = el("div", { class: "toolbar" }, scoreBtn, ruleBtn, aiBtn, contactsBtn);
 
   scoreBtn.addEventListener("click", async () => {
     scoreBtn.disabled = true;
@@ -591,16 +596,27 @@ async function openDrawer(id) {
     } catch (err) { toast("AI analysis failed", err.message, "err"); }
     aiBtn.disabled = false;
   });
+  contactsBtn.addEventListener("click", async () => {
+    contactsBtn.disabled = true;
+    try {
+      const res = await api("POST", "/api/businesses/" + id + "/contacts", { force: true });
+      toast("Contact discovery queued", res.job ? "Job " + res.job.id.slice(0, 8) : "Queued.", "ok");
+      location.hash = "#/jobs";
+    } catch (err) { toast("Contact discovery failed", err.message, "err"); }
+    contactsBtn.disabled = false;
+  });
 
   function reload() { closeDrawer(); openDrawer(id); }
 
   renderScore(scoreBox, data);
+  renderProfile(profileBox, data.profile);
   renderAnalysis(analysisBox, data.analysis);
   renderSignals(signalBox, data.signals);
   renderResearch(researchBox, data.research);
+  renderContacts(contactBox, data, id);
 
   clear(drawer);
-  drawer.append(head, actions, el("div", { class: "section" }, el("h3", { text: "Details" }), info), scoreBox, analysisBox, signalBox, researchBox);
+  drawer.append(head, actions, el("div", { class: "section" }, el("h3", { text: "Details" }), info), scoreBox, profileBox, analysisBox, signalBox, researchBox, contactBox);
 }
 
 function openDrawerReplace() { /* retained for symmetry; reload handles refresh */ }
@@ -635,6 +651,40 @@ function renderScore(box, data) {
     parts,
     el("div", { class: "section" }, el("h3", { text: "Contributions" }), ...(contribs.length ? contribs : [el("div", { class: "faint", text: "No contributions." })]))
   );
+}
+
+function renderProfile(box, profile) {
+  box.appendChild(el("h3", { text: "Evidence profile" }));
+  if (!profile || !Array.isArray(profile.fields) || !profile.fields.length) {
+    box.appendChild(el("div", { class: "faint", text: "No profile recorded." }));
+    return;
+  }
+  const labels = {};
+  for (const field of profile.fields) labels[field.key] = field.label || field.key;
+  box.appendChild(el("div", { class: "faint mb",
+    text: profile.verified + " verified · " + profile.inferred + " inferred · "
+      + profile.unknown + " unknown · " + profile.completeness_pct + "% recorded" }));
+  box.appendChild(el("table", {},
+    el("thead", {}, el("tr", {},
+      el("th", { text: "Field" }), el("th", { text: "Value" }),
+      el("th", { text: "Evidence" }), el("th", { text: "Source" }),
+      el("th", { text: "Observed" })
+    )),
+    el("tbody", {}, ...profile.fields.map((field) =>
+      el("tr", {},
+        el("td", { text: field.label || field.key }),
+        el("td", { text: field.value || "Not recorded" }),
+        el("td", {}, confPill(field.confidence), field.evidence
+          ? el("div", { class: "faint", text: field.evidence }) : null),
+        el("td", { class: "faint", text: field.source || "" }),
+        el("td", { class: "faint", text: field.observed_at || "" })
+      )
+    ))
+  ));
+  if (profile.gaps && profile.gaps.length) {
+    box.appendChild(el("div", { class: "faint mt",
+      text: "Gaps: " + profile.gaps.map((key) => labels[key] || key).join(", ") }));
+  }
 }
 
 function renderAnalysis(box, analysis) {
@@ -702,6 +752,59 @@ function renderResearch(box, research) {
   ));
 }
 
+function renderContacts(box, data, businessId) {
+  const contacts = data.contacts || [];
+  const s = data.contact_summary || {};
+  const status = s.status || "Pending";
+
+  const recheck = el("button", { class: "btn", text: "Recheck" });
+  recheck.addEventListener("click", async () => {
+    recheck.disabled = true;
+    try {
+      const res = await api("POST", "/api/businesses/" + businessId + "/contacts", { force: true });
+      toast("Recheck queued", res.job ? "Job " + res.job.id.slice(0, 8) : "Queued.", "ok");
+      location.hash = "#/jobs";
+    } catch (err) { toast("Recheck failed", err.message, "err"); }
+    recheck.disabled = false;
+  });
+
+  box.append(
+    el("div", { class: "row-between mb" },
+      el("div", {},
+        el("h3", { text: "Contacts" }),
+        el("span", { class: "pill", text: status + (s.stale ? " · Stale" : "") }),
+        s.last_checked ? el("span", { class: "faint", text: "  last checked " + s.last_checked }) : null
+      ),
+      recheck
+    )
+  );
+  if (!contacts.length) {
+    box.appendChild(el("div", { class: "faint",
+      text: status === "Pending"
+        ? "Contact discovery has not run yet."
+        : "No decision-maker contacts found yet." }));
+    return;
+  }
+  for (const c of contacts) {
+    box.appendChild(el("div", { class: "signal" },
+      el("div", { class: "sig-top" },
+        el("span", { class: "sig-key", text: c.full_name || "General business contact" }),
+        el("span", { class: "pill", text: c.email_status || "UNKNOWN" }),
+        c.title ? el("span", { class: "pill", text: c.title }) : null,
+        el("span", { class: "faint", text: "tier " + c.role_tier })
+      ),
+      c.email
+        ? el("div", {}, c.email)
+        : el("div", { class: "faint", text: "No email found" }),
+      c.company_affiliation ? el("div", { class: "faint", text: c.company_affiliation }) : null,
+      c.evidence ? el("div", { class: "sig-evidence", text: c.evidence }) : null,
+      c.source_url ? el("div", { class: "sig-src", text: c.source_url }) : null,
+      el("div", { class: "faint",
+        text: "provider: " + (c.provider || "—") + (c.checked_at ? "  checked " + c.checked_at : "") })
+    ));
+  }
+}
+
 /* --- discover ----------------------------------------------------- */
 
 async function renderDiscover() {
@@ -711,8 +814,15 @@ async function renderDiscover() {
   const city = el("input", { placeholder: "e.g. San Diego" });
   const category = el("input", { placeholder: "e.g. med spa" });
   const provider = selectField([["overpass", "overpass (OSM)"], ["fixture", "fixture (local)"]]);
+  const fixture = el("input", { placeholder: "examples/demo_fixture.json" });
+  const fixtureField = field("Fixture file (fixture provider)", fixture);
+  fixtureField.hidden = true;
   const limit = el("input", { type: "number", value: "50", min: "1" });
   const run = el("button", { class: "btn primary", text: "Start discovery" });
+
+  provider.addEventListener("change", () => {
+    fixtureField.hidden = provider.value !== "fixture";
+  });
 
   const form = el("div", { class: "card" },
     el("div", { class: "grid cols-2" },
@@ -721,6 +831,7 @@ async function renderDiscover() {
       field("City", city),
       field("Category", category),
       field("Provider", provider),
+      fixtureField,
       field("Limit", limit)
     ),
     el("div", { class: "mt" }, run)
@@ -731,10 +842,14 @@ async function renderDiscover() {
     if (!country.value.trim()) { toast("Country required", "", "err"); return; }
     run.disabled = true;
     try {
-      await api("POST", "/api/discovery", {
+      const payload = {
         country: country.value.trim(), region: region.value.trim(), city: city.value.trim(),
         category: category.value.trim(), provider: provider.value, limit: Number(limit.value) || 50,
-      });
+      };
+      if (provider.value === "fixture" && fixture.value.trim()) {
+        payload.fixture = fixture.value.trim();
+      }
+      await api("POST", "/api/discovery", payload);
       toast("Discovery queued", "Track progress on the Jobs page.", "ok");
       location.hash = "#/jobs";
     } catch (err) { toast("Discovery failed", err.message, "err"); }
@@ -1102,11 +1217,15 @@ function campaignPicker(camp, reload) {
         el("span", { text: (b.name || ("Business #" + b.id)) + (b.score_classification ? " · " + b.score_classification : "") }));
     });
     const genBtn = el("button", { class: "btn primary", text: "Generate drafts for selected" });
+    const insightCb = el("input", { type: "checkbox" });
+    const insightToggle = el("label", { class: "row-start mt" }, insightCb,
+      el("span", { class: "faint", text: " evidence-grounded insight drafts (records evidence, observed/inferred states and psychology rationale)" }));
     genBtn.addEventListener("click", async () => {
       if (!selected.size) { toast("Select prospects first", "", "err"); return; }
       genBtn.disabled = true;
       try {
-        const res = await api("POST", "/api/outreach/campaigns/" + camp.id + "/drafts", { business_ids: [...selected] });
+        const path = insightCb.checked ? "/sales-drafts" : "/drafts";
+        const res = await api("POST", "/api/outreach/campaigns/" + camp.id + path, { business_ids: [...selected] });
         toast("Drafts generated", (res.drafts || []).length + " created (ineligible prospects skipped).", "ok");
         reload();
       } catch (err) { toast("Drafting failed", err.message, "err"); genBtn.disabled = false; }
@@ -1115,6 +1234,7 @@ function campaignPicker(camp, reload) {
       el("h3", { text: "Draft for prospects" }),
       el("p", { class: "subtle", text: "Recipient addresses are never scraped. Generate drafts, then add each recipient manually." }),
       rows.length ? el("div", { class: "pick-list" }, ...rows) : el("div", { class: "faint", text: "No businesses found." }),
+      insightToggle,
       el("div", { class: "mt" }, genBtn)
     );
   }).catch((err) => host.replaceChildren(errorState(err.message, null)));
@@ -1244,6 +1364,29 @@ function draftCardRow(d, config, reload, selected) {
           } })
       );
 
+  const analysisPanel = renderDraftAnalysis(d.analysis);
+
+  /* The operator reviews the exact message before approving, so the full
+     subject and body are always shown rather than hidden behind a details
+     element. The preview below additionally shows the rendered footer and any
+     compliance problems for the current recipient. */
+  const messagePanel = el("div", { class: "draft-message" },
+    el("div", { class: "subtle", text: "Subject: " + (d.subject || "(empty)") }),
+    el("pre", { class: "preview", text: d.body || "(empty body)" }));
+
+  /* Bind the displayed approval to the exact content version. A fingerprint is
+     written on approval and cleared by any edit/regenerate/recipient change;
+     an approved draft with no fingerprint fails closed at send time. */
+  const versionLine = d.approved_content_hash
+    ? el("div", { class: "faint", title: d.approved_content_hash,
+        text: "Approved exact version " + d.approved_content_hash.slice(0, 12)
+          + "… · any edit or regenerate requires approval again" })
+    : ((d.status === "APPROVED" || d.status === "QUEUED")
+        ? el("div", { class: "faint", text: "No approved content fingerprint — re-approve before this can send." })
+        : null);
+
+  const outcomePanel = draftOutcomePanel(d, reload);
+
   return el("div", { class: "draft-card" },
     el("div", { class: "row-between" },
       el("div", { class: "row-start" }, checkbox,
@@ -1251,13 +1394,139 @@ function draftCardRow(d, config, reload, selected) {
         el("span", { class: "faint", text: " · " + (d.model || "template") + (d.confidence ? " · " + d.confidence : "") }),
         stepNote),
       el("span", { class: "faint", text: d.weakness_summary || "" })),
-    el("div", { class: "subtle", text: d.subject }),
+    messagePanel,
+    versionLine,
+    analysisPanel,
     problems,
     el("div", { class: "toolbar" }, field("Recipient", emailInput), saveBtn, approveBtn, rejectBtn, regenBtn),
     editor,
     preview,
+    outcomePanel,
     outcome,
     followupActions
+  );
+}
+
+/* Manually recorded meeting/outcome trail for one draft.
+
+   There is no calendar, CRM or inbound-mail integration, so every step is
+   entered by the operator with a reference. Sending an email never books a
+   meeting, and an unrecorded attendance/conversion stays UNKNOWN. Steps are
+   ordered: BOOKED -> ATTENDED/NO_SHOW -> CONVERTED/NOT_CONVERTED. */
+function draftOutcomePanel(d, reload) {
+  const recorded = d.outcome || null;
+  const canRecord = d.status === "SENT" || d.status === "REPLIED";
+  if (!recorded && !canRecord) return null;
+
+  const stage = recorded ? recorded.stage : "NOT_BOOKED";
+  const post = async (body, okMessage) => {
+    try {
+      await api("POST", "/api/outreach/drafts/" + d.id + "/outcome", body);
+      toast(okMessage, "", "ok");
+      reload();
+    } catch (err) { toast("Outcome not recorded", err.message, "err"); }
+  };
+
+  const controls = [];
+  if (canRecord && (!recorded || !recorded.booked)) {
+    controls.push(el("button", { class: "btn primary", text: "Record booking", onclick: () => {
+      const reference = window.prompt("Booking reference (calendar confirmation, reply, or other evidence)");
+      if (!reference || !reference.trim()) {
+        toast("Booking not recorded", "A reference is required", "warn");
+        return;
+      }
+      post({ stage: "BOOKED", evidence: reference.trim(), recorded_by: "dashboard" }, "Booking recorded");
+    } }));
+  } else if (canRecord && recorded && recorded.attendance === "UNKNOWN") {
+    controls.push(
+      el("button", { class: "btn", text: "Attended", onclick: () =>
+        post({ stage: "ATTENDED", recorded_by: "dashboard" }, "Attendance recorded") }),
+      el("button", { class: "btn", text: "No-show", onclick: () =>
+        post({ stage: "NO_SHOW", recorded_by: "dashboard" }, "No-show recorded") }));
+  }
+  if (canRecord && recorded && recorded.attendance === "ATTENDED" && recorded.conversion === "UNKNOWN") {
+    controls.push(
+      el("button", { class: "btn", text: "Converted", onclick: () =>
+        post({ stage: "CONVERTED", recorded_by: "dashboard" }, "Conversion recorded") }),
+      el("button", { class: "btn", text: "Not converted", onclick: () =>
+        post({ stage: "NOT_CONVERTED", recorded_by: "dashboard" }, "Outcome recorded") }));
+  }
+
+  const details = [];
+  if (recorded) {
+    if (recorded.booking_evidence) {
+      details.push(el("div", { class: "faint", text: "Booking evidence: " + recorded.booking_evidence
+        + (recorded.booking_source ? " (" + recorded.booking_source + ")" : "") }));
+    }
+    if (recorded.notes) details.push(el("div", { class: "faint", text: "Notes: " + recorded.notes }));
+    if (recorded.recorded_by) details.push(el("div", { class: "faint", text: "Recorded by: " + recorded.recorded_by }));
+  }
+
+  return el("details", { class: "analysis", open: canRecord },
+    el("summary", { text: "Meeting & outcome · " + stage }),
+    el("div", { class: "row-start" },
+      el("span", { class: "pill", text: "Stage: " + stage }),
+      el("span", { class: "pill", text: "Attendance: " + (recorded ? recorded.attendance : "UNKNOWN") }),
+      el("span", { class: "pill", text: "Conversion: " + (recorded ? recorded.conversion : "UNKNOWN") })),
+    el("div", { class: "faint", text: "Recorded manually — UNKNOWN means not recorded, not a negative result. "
+      + "A send never creates a booking." }),
+    ...details,
+    controls.length ? el("div", { class: "toolbar" }, ...controls) : null
+  );
+}
+
+/* Render the grounded sales analysis recorded with a draft, when present.
+   Only shows recorded evidence, observed/inferred states and the short,
+   auditable psychology rationale — never hidden reasoning. Drafts produced by
+   the plain outreach pipeline carry no analysis and render nothing extra. */
+function renderDraftAnalysis(analysis) {
+  if (!analysis || typeof analysis !== "object") return null;
+  const states = analysis.states || {};
+  const recipient = analysis.recipient || {};
+  const principles = analysis.principles || [];
+  const evidenceText = (analysis.evidence_text || "").trim();
+  const evidenceKeys = analysis.evidence_keys || [];
+  const unresolved = analysis.unresolved || [];
+  const withhold = analysis.withhold_reasons || [];
+
+  const statePill = (label, value) => el("span", { class: "pill", text: label + ": " + (value || "UNKNOWN") });
+
+  return el("details", { class: "analysis" },
+    el("summary", { text: "Insight (evidence · psychology · confidence)" }),
+    el("div", { class: "row-start" },
+      statePill("Observation", states.observation),
+      statePill("Problem", states.problem),
+      statePill("Capability", states.capability)),
+    (recipient.name || recipient.email)
+      ? el("div", { class: "faint", text: "Decision-maker: "
+          + (recipient.name || "general contact")
+          + (recipient.title ? " (" + recipient.title + ")" : "")
+          + (recipient.email
+              ? " · " + recipient.email + " · " + (recipient.email_status || "UNKNOWN")
+              : " · no email") })
+      : el("div", { class: "faint", text: "No decision-maker on file." }),
+    analysis.observation ? el("div", { class: "subtle", text: "Observation: " + analysis.observation }) : null,
+    analysis.problem ? el("div", { class: "subtle", text: "Problem/opportunity: " + analysis.problem }) : null,
+    analysis.capability ? el("div", { class: "subtle", text: "OppleAI capability: " + analysis.capability }) : null,
+    (evidenceKeys.length || evidenceText)
+      ? el("div", {},
+          el("div", { class: "faint", text: "Evidence (" + (evidenceKeys.join(", ") || "—") + ")" }),
+          evidenceText ? el("pre", { class: "preview", text: evidenceText }) : null)
+      : el("div", { class: "faint", text: "No evidence behind the principal claim." }),
+    principles.length
+      ? el("div", {},
+          el("div", { class: "faint", text: "Psychology" }),
+          ...principles.map((p) => el("div", { class: "subtle", text: (p.name || p.key) + " — " + (p.rationale || "") })))
+      : null,
+    el("div", { class: "faint", text: "Analysis confidence: " + (analysis.analysis_confidence || "UNKNOWN")
+      + " · contact confidence: " + (analysis.contact_confidence || "UNKNOWN")
+      + (typeof analysis.lead_score === "number" ? " · lead score: " + analysis.lead_score : "") }),
+    unresolved.length
+      ? el("div", { class: "faint", text: "Unresolved: " + unresolved.join("; ") })
+      : null,
+    withhold.length
+      ? el("div", { class: "faint", text: "Reasons to withhold: " + withhold.join("; ") })
+      : null
   );
 }
 

@@ -71,7 +71,11 @@ def business_detail(app: DashboardApp) -> Handler:
         except ValueError:
             return Response.error(400, "invalid business id")
         with app.open_engine() as repository:
-            payload = services.business_detail(repository, business_id)
+            payload = services.business_detail(
+                repository,
+                business_id,
+                freshness_seconds=app.engine_settings.contacts_freshness_seconds,
+            )
         if payload is None:
             return Response.error(404, "business not found")
         return Response.json(payload)

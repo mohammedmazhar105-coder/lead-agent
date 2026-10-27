@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from app.config.defaults import load_categories, load_packages, load_scoring
@@ -104,6 +105,41 @@ def test_settings_read_ai_cache_env() -> None:
 def test_settings_ai_cache_disabled_by_default() -> None:
     settings = Settings.from_env(env={})
     assert settings.ai_cache_enabled is False
+
+
+def test_ai_flag_missing_or_malformed_fails_closed() -> None:
+    for env in (
+        {},
+        {"LEAD_AGENT_AI_ENABLED": ""},
+        {"LEAD_AGENT_AI_ENABLED": "maybe"},
+        {"LEAD_AGENT_AI_ENABLED": "2"},
+        {"LEAD_AGENT_AI_ENABLED": "tru"},
+    ):
+        assert Settings.from_env(env=env).ai_enabled is False
+
+
+def test_ai_flag_accepts_only_explicit_truthy_values() -> None:
+    for raw in ("1", "true", "TRUE", "yes", "on"):
+        assert Settings.from_env(
+            env={"LEAD_AGENT_AI_ENABLED": raw}
+        ).ai_enabled is True
+
+
+def test_env_example_keeps_ai_off_by_default() -> None:
+    root = Path(__file__).resolve().parents[1]
+    text = (root / ".env.example").read_text(encoding="utf-8")
+    match = re.search(r"^LEAD_AGENT_AI_ENABLED=(.*)$", text, re.MULTILINE)
+    assert match is not None
+    assert match.group(1).strip().lower() == "false"
+
+
+def test_env_example_does_not_advertise_cloud_ai_vendors() -> None:
+    """The example config must match the local/free-only AI invariant."""
+    root = Path(__file__).resolve().parents[1]
+    text = (root / ".env.example").read_text(encoding="utf-8").lower()
+    for vendor in ("openai.com", "openrouter", "anthropic", "paid inference"):
+        assert vendor not in text
+    assert "local" in text
 
 
 def test_load_dotenv_does_not_override_existing(tmp_path: Path) -> None:

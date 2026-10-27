@@ -97,9 +97,11 @@ app/outreach/
   service.py         orchestration: assess/campaigns/drafting/approve/send/opt-out
 ```
 
-The five `outreach_*` tables (`outreach_campaigns`, `outreach_drafts`,
-`outreach_suppression`, `outreach_send_attempts`, `outreach_audit`) are added to
-the main schema in `app/database/schema.py`.
+The six `outreach_*` tables (`outreach_campaigns`, `outreach_drafts`,
+`outreach_outcomes`, `outreach_suppression`, `outreach_send_attempts`,
+`outreach_audit`) are added to the main schema in `app/database/schema.py`.
+`outreach_outcomes` holds the manually recorded meeting trail (booking,
+attendance, conversion) and is never written by the send path.
 
 ## 4. Backend
 
@@ -196,6 +198,17 @@ the job store is the single source of truth so progress survives reconnects.
 
 Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 
+**Process ownership.** The file-backed store takes a non-blocking OS advisory
+lock on `jobs.db.lock` and holds it for its lifetime. Only the owning process
+may start jobs (`JobRunner.submit` raises, and the API returns 409) or recover
+orphaned rows. At startup the owner marks leftover `QUEUED`/`RUNNING` rows
+`FAILED` (`interrupted by process restart; re-run the job`); terminal rows and a
+live owner's rows are never rewritten. Schema creation retries briefly while a
+competitor holds the write lock, and a WAL switch that loses the race is
+deferred rather than failing startup. Cancellation and shutdown are cooperative:
+`JobRunner.shutdown(wait=True)` drains in-flight work, while
+`cancel_futures=True` drops work that has not started.
+
 ### 4.7 API surface (all JSON unless noted)
 
 | Method | Path | Purpose |
@@ -237,6 +250,8 @@ Job types: `discover`, `research`, `analyze` (rule/AI), `score`.
 | POST | `/api/outreach/drafts/{id}/reject` | reject one draft |
 | POST | `/api/outreach/drafts/{id}/reply` | mark a sent draft REPLIED (suppresses the address) |
 | POST | `/api/outreach/drafts/{id}/bounce` | mark a sent draft BOUNCED (suppresses the address) |
+| POST | `/api/outreach/drafts/{id}/outcome` | record one manual outcome step (`BOOKED`, `ATTENDED`, `NO_SHOW`, `CONVERTED`, `NOT_CONVERTED`) |
+| GET | `/api/outreach/campaigns/{id}/outcomes` | list manually recorded outcomes for a campaign |
 | POST | `/api/outreach/drafts/{id}/followups` | schedule the next follow-up for one sent draft |
 | POST | `/api/outreach/drafts/{id}/followups/cancel` | reject one draft's pending follow-ups |
 | POST | `/api/outreach/drafts/bulk` | bulk approve/reject a list of draft ids |
@@ -270,15 +285,21 @@ business logic of its own. The flow is deliberately staged:
    capped at `INFERRED`. `validate_draft` blocks banned phrases, placeholders
    and ungrounded numeric claims.
 3. **Review** — each draft gets an operator-supplied recipient, then is approved
-   or rejected. Review can be done individually or in bulk
+   or rejected. The review card always shows the full subject and body, the
+   grounded insight (evidence + confidence), validation problems, the rendered
+   recipient-specific preview, and the exact approved content fingerprint.
+   Approval stores a SHA-256 fingerprint over the normalized recipient, subject,
+   body and purpose (`app/outreach/integrity.py`); a missing or stale fingerprint
+   fails closed at send time, so an approved-but-since-edited draft can never
+   send. Review can be done individually or in bulk
    (`POST /api/outreach/drafts/bulk` with `{action, draft_ids}`; ineligible ids
    are reported per-id, never silently dropped). Drafts can be **edited**
    (`/edit`) or **regenerated** from the same evidence (`/regenerate`); either
-   action revalidates the content and returns the draft to `DRAFT`, clearing a
-   prior approval so nothing is sent unreviewed. The footer (postal address +
-   a per-recipient **signed, expiring unsubscribe link**) is appended at send
-   time, not draft time, so a preview and the final message differ only by that
-   footer.
+   action revalidates the content, returns the draft to `DRAFT`, and clears both
+   the approval and its fingerprint so nothing is sent unreviewed. The footer
+   (postal address + a per-recipient **signed, expiring unsubscribe link**) is
+   appended at send time, not draft time, so a preview and the final message
+   differ only by that footer.
 4. **Queue** — `queue_campaign` moves approved drafts to `QUEUED`; the sendable
    set is `APPROVED` ∪ `QUEUED`. Campaigns can be transitioned between
    `ACTIVE`/`PAUSED`/`CANCELLED`/`COMPLETED` (`/status`); `PAUSED`, `CANCELLED`
@@ -295,14 +316,26 @@ business logic of its own. The flow is deliberately staged:
    recorded in `outreach_send_attempts`; `SKIPPED` records duplicates and
    already-terminal drafts, so re-sending is idempotent. Compliance fails
    closed: unless `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` is a **public**
-   `http(s)` URL *and* `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` is set, the
+   HTTPS** URL *and* `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` is set, the
    unsubscribe link cannot be built and the marketing send is blocked (the old
-   non-functional `mailto:` fallback is gone).
+   non-functional `mailto:` fallback is gone, and plaintext `http:` is rejected
+   because the token is a bearer capability).
 6. **Outcome** — a `SENT` draft can be marked `REPLIED` or `BOUNCED`
    (`/reply`, `/bounce`); both are terminal and immediately suppress the
    recipient address. Terminal statuses (`SENT`/`REPLIED`/`BOUNCED`/`SUPPRESSED`)
    are never resurrected by a later draft/upsert.
-7. **Follow up** — a `SENT` draft can spawn its next follow-up on demand
+7. **Meeting / business outcome (manual)** — because there is no calendar, CRM
+   or inbound-mail integration, a `SENT`/`REPLIED` draft's booking, attendance
+   and conversion are recorded by the operator with evidence
+   (`POST /api/outreach/drafts/{id}/outcome`). Steps are ordered:
+   `BOOKED` → `ATTENDED`/`NO_SHOW` → `CONVERTED`/`NOT_CONVERTED`. A booking
+   requires a non-empty reference; attendance requires a booking; conversion
+   requires recorded attendance. Duplicate recording and out-of-order steps are
+   rejected. `UNKNOWN` attendance/conversion means **not recorded**, never a
+   negative result, and sending an email never creates an outcome. The Outreach
+   view shows the stage, evidence and the next legal action; nothing is inferred
+   from sends or opens, and delivery is not tracked at all.
+8. **Follow up** — a `SENT` draft can spawn its next follow-up on demand
    (`POST /api/outreach/drafts/{id}/followups`, or campaign-wide via
    `POST /api/outreach/campaigns/{id}/followups`). A follow-up is a new
    step-N+1 draft rendered deterministically from the parent's own evidence
@@ -313,7 +346,7 @@ business logic of its own. The flow is deliberately staged:
    automatically by a reply, bounce, or suppression. Scheduling is
    operator-triggered (never automatic on send); the Outreach view exposes it
    per campaign and per sent draft.
-8. **Opt out** — the recipient (not the operator) follows the signed link in
+9. **Opt out** — the recipient (not the operator) follows the signed link in
    the footer to the public `GET/POST /unsubscribe/{token}` route
    (`handlers/unsubscribe.py`). The token leaks no address: it binds the draft
    and a keyed digest of the recipient, which the handler re-derives and
@@ -411,13 +444,13 @@ The opt-out path adds two engine-side vars:
 
 | Var | Default | Meaning |
 |-----|---------|---------|
-| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` | *(none)* | public `http(s)` base URL the signed link is built on; must not be loopback/`mailto:` |
+| `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` | *(none)* | public **HTTPS** base URL the signed link is built on; plaintext `http:`, loopback and `mailto:` are rejected |
 | `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET` | *(none)* | HMAC-SHA256 secret for the unsubscribe token; never logged or returned by any endpoint |
 | `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_TOKEN_TTL_DAYS` | `180` | how long a signed opt-out link stays valid |
 
 The signing secret is never surfaced by an API endpoint. The endpoint is only
 usable once it is reachable from the public internet — hosting/reverse-proxy in
-front of the local dashboard is an operator prerequisite (section 4.8 step 8);
+front of the local dashboard is an operator prerequisite (section 4.8 step 9);
 until then the route returns `503` and marketing sends stay blocked.
 
 ## 7. Testing strategy
@@ -435,7 +468,13 @@ until then the route returns `503` and marketing sends stay blocked.
   invalid/expired/forged tokens, idempotency, per-recipient scoping, 405/503).
 - **Unit (engine)**: `tests/test_outreach_unsubscribe.py` covers the signed
   token primitive and `service.process_unsubscribe` (suppress, withdraw,
-  cancel, idempotency, reply/bounce cannot restore, config-fails-closed sends).
+  cancel, idempotency, reply/bounce cannot restore, config-fails-closed sends),
+  plus the HTTPS-only public-URL rule (plaintext `http:` rejected, loopback
+  rejected, HTTPS accepted, and a non-HTTPS base blocking the send).
+- **Log hygiene**: `tests/dashboard/test_server.py` drives the real
+  `DashboardHTTPServer` over a socket and asserts the `/unsubscribe/{token}`
+  path is redacted in the request log (`/unsubscribe/<redacted>`) while ordinary
+  paths (`/api/health`) are not.
 - **E2E (dev-only)**: Playwright against a live server + fixture DB (login,
   navigate, view a prospect, run fixture discovery). Gated so the suite still
   runs without browsers installed.

@@ -262,6 +262,31 @@ def test_validate_unsubscribe_url_rejects_placeholders():
     assert validate_unsubscribe_url("https://oppleai.com/u") is None
 
 
+def test_validate_unsubscribe_url_requires_https():
+    # The token is a bearer capability; a plaintext HTTP base is rejected even on
+    # an otherwise valid public host so the opt-out link is never sent in clear.
+    assert validate_unsubscribe_url("http://oppleai.com/u") is not None
+    assert validate_unsubscribe_url("http://127.0.0.1:8765/u") is not None
+    assert validate_unsubscribe_url("https://oppleai.com/u") is None
+
+
+def test_validate_unsubscribe_url_rejects_malformed_and_loopback():
+    assert validate_unsubscribe_url("https://") is not None  # no host
+    assert validate_unsubscribe_url("https://localhost/u") is not None
+    assert validate_unsubscribe_url("https://127.0.0.1/u") is not None
+    assert validate_unsubscribe_url("https://sub.localhost/u") is not None
+    assert validate_unsubscribe_url("mailto:unsubscribe@oppleai.com") is not None
+
+
+def test_build_unsubscribe_url_rejects_plaintext_http_public_base():
+    assert (
+        build_unsubscribe_url(
+            "http://oppleai.com/u", "a@b.example", draft_id=1, secret=_SECRET
+        )
+        == ""
+    )
+
+
 def test_compliance_blocks_non_functional_opt_out():
     # The old mailto:localhost fallback must never satisfy the gate.
     problems = check_compliance(
@@ -271,7 +296,18 @@ def test_compliance_blocks_non_functional_opt_out():
         physical_address="1 Test St, Austin, TX",
         unsubscribe_url="mailto:unsubscribe@localhost",
     )
-    assert any("http(s)" in p for p in problems)
+    assert any("https" in p for p in problems)
+
+
+def test_compliance_blocks_plaintext_http_opt_out():
+    problems = check_compliance(
+        subject="Hi",
+        body="Body with an opt-out: http://oppleai.com/u/token",
+        sender_email="founder@oppleai.com",
+        physical_address="1 Test St, Austin, TX",
+        unsubscribe_url="http://oppleai.com/u/token",
+    )
+    assert any("https" in p for p in problems)
 
 
 # --- opt-out behaviour ------------------------------------------------------
@@ -424,6 +460,22 @@ def test_localhost_unsubscribe_base_blocks_marketing_send():
     _approved_marketing_draft(store, repository)
     _grant(store)
     settings = _settings(outreach_unsubscribe_base_url="http://localhost/unsubscribe")
+    provider = FakeEmailProvider()
+
+    attempts = service.send_campaign(store, settings, _campaign_id(store), provider=provider)
+
+    assert attempts[0].status is SendStatus.BLOCKED
+    assert "unsubscribe" in attempts[0].error.lower()
+    assert provider.sent == []
+
+
+def test_plaintext_http_unsubscribe_base_blocks_marketing_send():
+    # A reachable public host is still insufficient without TLS: an opt-out token
+    # sent over HTTP could be observed and replayed, so the send must block.
+    store, repository = _store()
+    _approved_marketing_draft(store, repository)
+    _grant(store)
+    settings = _settings(outreach_unsubscribe_base_url="http://oppleai.com/u")
     provider = FakeEmailProvider()
 
     attempts = service.send_campaign(store, settings, _campaign_id(store), provider=provider)

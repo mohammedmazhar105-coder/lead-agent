@@ -172,6 +172,71 @@ class ResearchOutcome:
     created_at: str = ""
 
 
+class EmailStatus(StrEnum):
+    """Outcome of email discovery for one contact.
+
+    VERIFIED - a named source shows the business publishing this address as
+    a contact channel; the evidence records exactly what was observed
+    (publication on a source page, **not** deliverability or ownership).
+    INFERRED - suggested by a naming pattern or third-party provider without
+    confirmation; never auto-used for outreach.
+    UNKNOWN - no reliable address was found or none was checked yet.
+    INVALID - reliable evidence says the address is no longer usable.
+    """
+
+    VERIFIED = "VERIFIED"
+    INFERRED = "INFERRED"
+    UNKNOWN = "UNKNOWN"
+    INVALID = "INVALID"
+
+
+@dataclass(frozen=True)
+class Contact:
+    """A decision-maker candidate (or fallback contact) for one business.
+
+    Contact confidence is kept entirely separate from the business lead
+    score: nothing here feeds :class:`LeadScore`. ``role_tier`` follows the
+    decision-maker priority (1 owner/founder ... 6 general fallback);
+    ``evidence``/``source_url`` carry provenance so a reviewer can confirm
+    every field against the source it came from.
+    """
+
+    id: int | None = None
+    business_id: int = 0
+    full_name: str = ""
+    title: str = ""
+    role_tier: int = 6
+    company_affiliation: str = ""
+    email: str = ""
+    email_norm: str = ""
+    email_status: EmailStatus = EmailStatus.UNKNOWN
+    confidence: Confidence = Confidence.UNKNOWN
+    provider: str = "website"
+    source_url: str = ""
+    evidence: str = ""
+    checked_at: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+
+
+@dataclass(frozen=True)
+class ContactDiscoveryRun:
+    """One contact-discovery attempt for a business (auditable).
+
+    Recorded even when nothing was found, so the dashboard can show a
+    ``last checked`` timestamp and a truthful ``Not Found`` status instead
+    of silently looking like discovery never ran.
+    """
+
+    id: int | None = None
+    business_id: int = 0
+    provider: str = ""
+    reason: str = ""
+    contacts_found: int = 0
+    emails_found: int = 0
+    checked_at: str = ""
+
+
 def to_dict(obj: Any) -> dict[str, Any]:
     """Convert a dataclass (or nested dataclass graph) to a plain dict."""
     if hasattr(obj, "__dataclass_fields__"):
@@ -194,6 +259,9 @@ __all__ = [
     "Business",
     "Classification",
     "Confidence",
+    "Contact",
+    "ContactDiscoveryRun",
+    "EmailStatus",
     "Location",
     "Opportunity",
     "ResearchOutcome",

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.dashboard.http import Request, Response
 from app.dashboard.router import Handler
+from app.discovery.selection import resolve_selection
 from app.exporters.csv_exporter import export_csv
 from app.exporters.json_exporter import export_json
 from app.exporters.leads import build_lead_rows
@@ -32,6 +33,23 @@ def _json_object(request: Request) -> dict[str, Any] | Response:
     if not isinstance(payload, dict):
         return Response.error(400, "request body must be a JSON object")
     return payload
+
+
+def _submit(
+    app: DashboardApp, job_type: str, params: dict[str, Any]
+) -> Any | Response:
+    """Start a job, or explain why this dashboard may not.
+
+    Job execution is owned by the process holding the jobs-database lock
+    (see :mod:`app.dashboard.jobs.store`). A second dashboard refuses rather
+    than running the same work concurrently.
+    """
+    try:
+        return app.runner.submit(job_type, params)
+    except RuntimeError as exc:
+        return Response.error(409, str(exc))
+    except ValueError as exc:
+        return Response.error(400, str(exc))
 
 
 def _int_ids(raw: Any) -> list[int]:
@@ -60,6 +78,8 @@ def _selection(payload: dict[str, Any]) -> dict[str, Any] | Response:
 
 
 def discovery(app: DashboardApp) -> Handler:
+    settings = app.engine_settings
+
     def handler(request: Request) -> Response:
         payload = _json_object(request)
         if isinstance(payload, Response):
@@ -76,7 +96,33 @@ def discovery(app: DashboardApp) -> Handler:
             params["limit"] = int(payload.get("limit", 50))
         except (TypeError, ValueError):
             return Response.error(400, "limit must be an integer")
-        job = app.runner.submit("discover", params)
+
+        # Resolve the provider/fixture pair through the shared contract so the
+        # dashboard and CLI behave identically: an explicit fixture provider (or
+        # a fixture path on its own) stays offline; an explicit live provider plus
+        # a fixture path is rejected as conflicting input; and an omitted provider
+        # with no fixture defers to the configured default in the background job.
+        try:
+            selection = resolve_selection(
+                provider=str(params.get("provider", "") or ""),
+                fixture=str(params.get("fixture", "") or ""),
+                configured_fixture=settings.fixture_file,
+            )
+        except ValueError as exc:
+            return Response.error(400, str(exc))
+
+        # Replace whatever the caller sent with the validated resolution so the
+        # job only ever receives canonical, contract-checked params.
+        params.pop("provider", None)
+        params.pop("fixture", None)
+        if selection.provider:
+            params["provider"] = selection.provider
+        if selection.fixture:
+            params["fixture"] = selection.fixture
+
+        job = _submit(app, "discover", params)
+        if isinstance(job, Response):
+            return job
         return Response.json({"job": job}, status=202)
 
     return handler
@@ -93,7 +139,9 @@ def _bulk_job(app: DashboardApp, job_type: str, *, allow_ai: bool = False) -> Ha
         if allow_ai:
             params["use_ai"] = bool(payload.get("use_ai", False))
             params["small"] = bool(payload.get("small", False))
-        job = app.runner.submit(job_type, params)
+        job = _submit(app, job_type, params)
+        if isinstance(job, Response):
+            return job
         return Response.json({"job": job}, status=202)
 
     return handler
@@ -125,7 +173,8 @@ def analyze_one(app: DashboardApp) -> Handler:
             return payload
         use_ai = bool(payload.get("use_ai", False))
         if use_ai:
-            job = app.runner.submit(
+            job = _submit(
+                app,
                 "analyze",
                 {
                     "scope": "ids",
@@ -134,6 +183,8 @@ def analyze_one(app: DashboardApp) -> Handler:
                     "small": bool(payload.get("small", False)),
                 },
             )
+            if isinstance(job, Response):
+                return job
             return Response.json({"job": job}, status=202)
         with app.open_engine() as repository:
             if repository.get_business(business_id) is None:
@@ -142,6 +193,54 @@ def analyze_one(app: DashboardApp) -> Handler:
                 repository, business_id, app.engine_settings, use_ai=False
             )
         return Response.json(opportunity)
+
+    return handler
+
+
+def contacts_bulk(app: DashboardApp) -> Handler:
+    """Batch contact discovery (scope=all or explicit ids) with progress."""
+
+    def handler(request: Request) -> Response:
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        params = _selection(payload)
+        if isinstance(params, Response):
+            return params
+        params["force"] = bool(payload.get("force", False))
+        job = _submit(app, "contacts", params)
+        if isinstance(job, Response):
+            return job
+        return Response.json({"job": job}, status=202)
+
+    return handler
+
+
+def contacts_one(app: DashboardApp) -> Handler:
+    """Manual recheck for one prospect (runs through the job system)."""
+
+    def handler(request: Request) -> Response:
+        try:
+            business_id = int(request.param("id"))
+        except ValueError:
+            return Response.error(400, "invalid business id")
+        payload = _json_object(request)
+        if isinstance(payload, Response):
+            return payload
+        with app.open_engine() as repository:
+            if repository.get_business(business_id) is None:
+                return Response.error(404, "business not found")
+        # A manual recheck is explicit: it forces a fresh search unless the
+        # caller deliberately opts out of forcing.
+        force = bool(payload.get("force", True))
+        job = _submit(
+            app,
+            "contacts",
+            {"scope": "ids", "business_ids": [business_id], "force": force},
+        )
+        if isinstance(job, Response):
+            return job
+        return Response.json({"job": job}, status=202)
 
     return handler
 
@@ -190,6 +289,10 @@ def register(router: Router, app: DashboardApp) -> None:
     )
     router.post(
         "/api/businesses/{id}/analyze", app.guard(analyze_one(app), csrf=True)
+    )
+    router.post("/api/contacts", app.guard(contacts_bulk(app), csrf=True))
+    router.post(
+        "/api/businesses/{id}/contacts", app.guard(contacts_one(app), csrf=True)
     )
     router.get("/api/export", app.guard(export_leads(app)))
 

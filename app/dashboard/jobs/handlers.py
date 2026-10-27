@@ -12,11 +12,13 @@ from typing import Any
 
 from app.config.defaults import load_categories, normalize_category
 from app.config.settings import Settings
+from app.contacts.service import discover_contacts
 from app.dashboard.engine import open_engine
 from app.dashboard.jobs.runner import JobContext, JobFunc
 from app.database.repository import Repository
 from app.discovery.base import DiscoveryRequest, ingest_discovered
 from app.discovery.registry import get_provider
+from app.discovery.selection import resolve_selection
 from app.logging_utils import get_logger
 from app.opportunities.ai import AiCallBudget
 from app.opportunities.analyze import analyze_business
@@ -46,13 +48,17 @@ def make_discover_handler(settings: Settings, *, wal: bool = True) -> JobFunc:
                 f"unsupported country {country!r} "
                 f"(supported: {', '.join(sorted(supported))})"
             )
-        provider_name = str(params.get("provider", "") or settings.discovery_provider)
-        fixture = str(params.get("fixture", "") or "")
-        local_settings = settings
-        if fixture:
-            local_settings = replace(settings, fixture_file=fixture)
-            if not params.get("provider"):
-                provider_name = "fixture"
+        selection = resolve_selection(
+            provider=str(params.get("provider", "") or ""),
+            fixture=str(params.get("fixture", "") or ""),
+            configured_fixture=settings.fixture_file,
+        )
+        provider_name = selection.provider or settings.discovery_provider
+        local_settings = (
+            replace(settings, fixture_file=selection.fixture)
+            if selection.fixture
+            else settings
+        )
         provider = get_provider(provider_name, local_settings)
         request = DiscoveryRequest(
             country=country,
@@ -180,17 +186,69 @@ def make_analyze_handler(settings: Settings, *, wal: bool = True) -> JobFunc:
     return handler
 
 
+def make_contacts_handler(settings: Settings, *, wal: bool = True) -> JobFunc:
+    def handler(context: JobContext, params: dict[str, Any]) -> dict[str, Any]:
+        force = bool(params.get("force", False))
+        tally: dict[str, int] = {
+            "processed": 0,
+            "ok": 0,
+            "fresh": 0,
+            "skipped": 0,
+            "failure": 0,
+            "contacts": 0,
+            "emails": 0,
+        }
+        with open_engine(settings, wal=wal) as repository:
+            ids = _selected_ids(repository, params)
+            context.set_total(len(ids))
+            for index, business_id in enumerate(ids, start=1):
+                if context.cancel_requested():
+                    context.message("cancelled")
+                    break
+                try:
+                    outcome = discover_contacts(
+                        repository, business_id, settings, force=force
+                    )
+                except Exception as exc:  # noqa: BLE001 - isolate per record
+                    tally["failure"] += 1
+                    tally["processed"] += 1
+                    logger.warning(
+                        "dashboard.contacts_failed business_id=%s error=%s",
+                        business_id,
+                        exc,
+                    )
+                    context.advance(message=f"{index}/{len(ids)}")
+                    continue
+                if outcome.skipped:
+                    tally["fresh"] += 1
+                elif outcome.reason in ("no_website", "no_domain", "not_configured"):
+                    tally["skipped"] += 1
+                elif outcome.reason == "failure":
+                    tally["failure"] += 1
+                else:
+                    tally["ok"] += 1
+                tally["contacts"] += outcome.contacts_stored
+                tally["emails"] += outcome.emails_found
+                tally["processed"] += 1
+                context.advance(message=f"{index}/{len(ids)}")
+        return tally
+
+    return handler
+
+
 def make_handlers(settings: Settings, *, wal: bool = True) -> dict[str, JobFunc]:
     return {
         "discover": make_discover_handler(settings, wal=wal),
         "research": make_research_handler(settings, wal=wal),
         "score": make_score_handler(settings, wal=wal),
         "analyze": make_analyze_handler(settings, wal=wal),
+        "contacts": make_contacts_handler(settings, wal=wal),
     }
 
 
 __all__ = [
     "make_analyze_handler",
+    "make_contacts_handler",
     "make_discover_handler",
     "make_handlers",
     "make_research_handler",

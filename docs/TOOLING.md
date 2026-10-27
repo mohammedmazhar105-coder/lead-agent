@@ -22,20 +22,24 @@ update check. `archify doctor` should report all `[ok]`.
 $env:ARCHIFY_UPDATE_CHECK_DISABLED="1"
 $cliJs = ".agents\skills\archify\bin\archify.mjs"
 $repo  = (Get-Location).Path
-$cand  = ".archify\architecture-lead-agent-20261016-190834\candidate.json"
+$cand  = ".archify\architecture-lead-agent-20261025-153925\candidate.json"
 
 # validate the spec (no browser)
-node $cliJs validate architecture $cand --repo-root $repo
+node $cliJs validate architecture $cand --quality standard --repo-root $repo
 
 # validate + render + check + browser-check in one pass
 # (--quality standard matches this repo's artifact; the CLI default is showcase)
 node $cliJs finalize architecture $cand `
-    ".archify\architecture-lead-agent-20261016-190834\lead-agent-architecture.html" `
+    ".archify\architecture-lead-agent-20261025-153925\lead-agent-architecture.html" `
     --quality standard --json --repo-root $repo
 
 # independent browser provenance check
-node $cliJs browser-check ".archify\architecture-lead-agent-20261016-190834\lead-agent-architecture.html" `
+node $cliJs browser-check ".archify\architecture-lead-agent-20261025-153925\lead-agent-architecture.html" `
     --json --require-provenance
+
+# optional: capture viewport screenshots for the perceptual review
+node $cliJs visual-check ".archify\architecture-lead-agent-20261025-153925\lead-agent-architecture.html" `
+    --json --require-provenance --out-dir ".archify\architecture-lead-agent-20261025-153925\visual"
 ```
 
 Note: invoke `node $cliJs ...` directly. PowerShell does not word-split a
@@ -53,10 +57,19 @@ variable holding `"node script.mjs"`, so `& $cli validate ...` fails with
   refuses to overwrite it — remove the old `*.browser-check.json` /
   `*.delivery.json` first, or use a fresh `--out-dir`.
 - `visualReviewRecommendation` (crossings/detours) is advisory; automated gates
-  can pass while route readability still needs a look.
+  can pass while route readability still needs a look. `browser-check` is the
+  hard gate; `visual-check` additionally writes viewport PNGs plus a contact
+  sheet so the advisory review can be done from files instead of a live browser.
+- The 2026-10-25 render passes `validate`/`finalize`/`browser-check` with 0
+  errors and 21 `composition/label-route-clearance` **warnings**: labels carry
+  opaque masks, so a dense multi-node grid can hide a few pixels of a passing
+  route where a long label sits on a corridor. These are cosmetic, not gate
+  failures; the semantic content is unaffected.
 
 **Artifact for this repo**:
-`.archify/architecture-lead-agent-20261016-190834/lead-agent-architecture.html`.
+`.archify/architecture-lead-agent-20261025-155846/lead-agent-architecture.html` —
+pinned to revision `525bc8b0466e24cf2f329c50bd9346e7d61c4378`, after the
+`app/contacts/` and `app/sales/` integration and including the OpenCode V2 plugin layout.
 
 **Refresh with the codemaps**: `/update-codemaps` refreshes both `docs/CODEMAPS/*`
 and this Archify render; the `docs/CODEMAPS/ARCHITECTURE.md` prose points at the

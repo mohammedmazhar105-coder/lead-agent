@@ -91,6 +91,20 @@ class Settings:
     # exhaust memory.
     max_response_bytes: int = 2_000_000
 
+    # --- Contact discovery (decision-maker / public-source email lookup) ----
+    # "website" researches only the business's own public pages (always the
+    # primary, approved source). An optional external provider such as
+    # "hunter" is disabled unless explicitly selected AND its API key is
+    # configured; it is never silently used, and there is no paid fallback.
+    contacts_provider: str = "website"
+    # Secret for the optional external provider (env only; never logged).
+    contacts_hunter_api_key: str = ""
+    # Skip re-searching when a recent result exists (freshness policy).
+    contacts_freshness_seconds: int = 604800
+    # Opt-in: derive INFERRED addresses from an observed site pattern for
+    # named people. Off by default: no address is ever fabricated silently.
+    contacts_pattern_inference: bool = False
+
     scoring_file: str = ""
     packages_file: str = ""
     signal_rules_file: str = ""
@@ -145,7 +159,9 @@ class Settings:
     # CAN-SPAM style physical postal address; required to send when enforced.
     outreach_physical_address: str = ""
     # Base URL that unsubscribe links point at (a per-recipient signed token is
-    # appended). Must be a public http(s) address; empty blocks marketing sends.
+    # appended). Must be a public **https** address; empty (or non-HTTPS, or
+    # loopback) blocks marketing sends, because the token is a bearer capability
+    # and must never travel over plaintext.
     outreach_unsubscribe_base_url: str = ""
     # Secret used to sign unsubscribe tokens (HMAC-SHA256). Empty disables the
     # opt-out link, so marketing sends stay blocked until a real secret and
@@ -184,6 +200,18 @@ class Settings:
             cache_ttl_seconds=_get_int(env, "LEAD_AGENT_CACHE_TTL_SECONDS", 604800),
             max_response_bytes=_get_int(
                 env, "LEAD_AGENT_MAX_RESPONSE_BYTES", 2_000_000
+            ),
+            contacts_provider=_get_str(
+                env, "LEAD_AGENT_CONTACTS_PROVIDER", "website"
+            ),
+            contacts_hunter_api_key=_get_str(
+                env, "LEAD_AGENT_CONTACTS_HUNTER_API_KEY", ""
+            ),
+            contacts_freshness_seconds=_get_int(
+                env, "LEAD_AGENT_CONTACTS_FRESHNESS_SECONDS", 604800
+            ),
+            contacts_pattern_inference=_get_bool(
+                env, "LEAD_AGENT_CONTACTS_PATTERN_INFERENCE", False
             ),
             scoring_file=_get_str(env, "LEAD_AGENT_SCORING_FILE", ""),
             packages_file=_get_str(env, "LEAD_AGENT_PACKAGES_FILE", ""),

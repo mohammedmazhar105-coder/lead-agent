@@ -43,6 +43,63 @@ def test_export_csv_empty_rows_writes_empty_file(tmp_path) -> None:
     assert content.strip() == ""
 
 
+def _csv_cells(path) -> list[dict[str, str]]:  # noqa: ANN001
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_export_csv_neutralizes_formula_prefixes(tmp_path) -> None:
+    hostile = ["=1+1", "+1", "-1", "@SUM(A1)", "\t=cmd", "\r=cmd"]
+    path = tmp_path / "leads.csv"
+    export_csv([{"value": value} for value in hostile], path)
+
+    cells = [row["value"] for row in _csv_cells(path)]
+    assert cells == ["'" + value for value in hostile]
+
+
+def test_export_csv_neutralizes_formula_after_leading_whitespace(tmp_path) -> None:
+    hostile = ["  =1+1", "\t@SUM(A1)", " \t\r-1"]
+    path = tmp_path / "leads.csv"
+    export_csv([{"value": value} for value in hostile], path)
+
+    cells = [row["value"] for row in _csv_cells(path)]
+    assert cells == ["'" + value for value in hostile]
+
+
+def test_export_csv_preserves_ordinary_values(tmp_path) -> None:
+    rows = [
+        {
+            "name": "Zoë Nails",
+            "city": "Austin, TX",
+            "note": 'He said "hi"',
+            "multiline": "line one\nline two",
+            "negative_number": -5,
+            "positive_number": 12,
+            "flag": True,
+            "empty": None,
+        }
+    ]
+    path = tmp_path / "leads.csv"
+    export_csv(rows, path)
+
+    cell = _csv_cells(path)[0]
+    assert cell["name"] == "Zoë Nails"
+    assert cell["city"] == "Austin, TX"
+    assert cell["note"] == 'He said "hi"'
+    assert cell["multiline"] == "line one\nline two"
+    assert cell["negative_number"] == "-5"
+    assert cell["positive_number"] == "12"
+    assert cell["flag"] == "true"
+    assert cell["empty"] == ""
+
+
+def test_export_json_does_not_neutralize_values(tmp_path) -> None:
+    rows = [{"value": "=1+1", "other": "-1", "at": "@SUM(A1)"}]
+    path = tmp_path / "leads.json"
+    export_json(rows, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == rows
+
+
 def test_export_json_round_trips(tmp_path) -> None:
     path = tmp_path / "out" / "leads.json"
     rows = [{"id": 1, "name": "Glow", "score": 65, "classification": "WARM"}]
@@ -299,6 +356,45 @@ def test_export_csv_serializes_score_stale_true_and_none(tmp_path) -> None:
     assert data["Fresh"]["score_stale"] == "false"
     assert data["Stale"]["score_stale"] == "true"
     assert data["Unscored"]["score_stale"] == ""
+
+
+def test_build_lead_rows_reports_profile_coverage(db) -> None:
+    from app.exporters.leads import ROW_COLUMNS
+
+    repo = Repository(db)
+    repo.upsert_business(
+        Business(
+            name="Glow",
+            website="https://glow.example",
+            phone="+1 512 555 0100",
+            address="1 Main St",
+            city="Austin",
+            region="TX",
+            country="US",
+            category="med spa",
+            source="fixture",
+            source_url="https://glow.example/",
+        )
+    )
+
+    row = build_lead_rows(repo)[0]
+
+    assert row["profile_completeness_pct"] == 47
+    assert row["profile_verified"] == 7
+    assert row["profile_inferred"] == 1
+    assert row["profile_unknown"] == 9
+    assert row["profile_gaps"] == (
+        "locations;booking_channel;appointment_model;staff_public;"
+        "services_public;hours_public;contact_email;decision_maker;"
+        "website_research"
+    )
+    assert {
+        "profile_completeness_pct",
+        "profile_verified",
+        "profile_inferred",
+        "profile_unknown",
+        "profile_gaps",
+    } <= set(ROW_COLUMNS)
 
 
 def test_build_lead_rows_empty_db(db) -> None:

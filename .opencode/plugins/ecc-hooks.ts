@@ -1,27 +1,64 @@
 /**
- * ECC Plugin Hooks for OpenCode
+ * ECC Plugin Hooks for OpenCode (V2 plugin API)
  *
- * This plugin translates Claude Code hooks to OpenCode's plugin system.
- * OpenCode's plugin system is MORE sophisticated than Claude Code with 20+ events
- * compared to Claude Code's 3 phases (PreToolUse, PostToolUse, Stop).
+ * This plugin translates the ECC/Claude Code hook behaviour onto OpenCode's
+ * plugin system.
  *
- * Hook Event Mapping:
- * - PreToolUse → tool.execute.before
- * - PostToolUse → tool.execute.after
- * - Stop → session.idle / session.status
- * - SessionStart → session.created
- * - SessionEnd → session.deleted
+ * V1 -> V2 migration map (OpenCode V2, `opencode v2.1.3`):
+ * - A plugin module now default-exports a *definition object* `{ id, setup }`
+ *   instead of a bare async function.
+ * - Hooks moved from top-level plugin events onto domains:
+ *   - `tool.execute.before`  -> `ctx.tool.hook("execute.before", ...)`
+ *   - `tool.execute.after`   -> `ctx.tool.hook("execute.after", ...)`
+ *   - `shell.env`            -> `ctx.shell.hook("create.before", ...)`
+ *   - `permission.ask` is intentionally NOT migrated. The V1 plugin never
+ *     loaded, so the auto-approval it described was never active; re-adding it
+ *     would silently loosen the permissions the user has today.
+ *   - `experimental.session.compacting`
+ *                             -> `ctx.session.hook("compaction", ...)`
+ * - File/session events are now server events consumed through
+ *   `ctx.event.subscribe({ signal })`:
+ *   - `file.edited` / `file.watcher.updated` -> `filesystem.changed`
+ *   - `session.created` / `session.idle` / `session.deleted` -> same names
+ *   - `todo.updated` has no V2 equivalent and was dropped.
+ * - Tools are registered through `ctx.tool.transform` with a JSON Schema
+ *   `input` and an `execute` returning `{ content }`.
+ *
+ * V2 has no shell runner in the plugin context and no `client.app.log`, so
+ * shell work uses `node:child_process` and logging uses `console`.
  */
 
-import type { PluginInput } from "@opencode-ai/plugin"
+import { exec, spawn } from "child_process"
 import * as fs from "fs"
 import * as path from "path"
-import changedFilesTool from "../tools/changed-files.ts"
-import dependencyAnalyzerTool from "../tools/dependency-analyzer.ts"
+import { fileURLToPath } from "url"
 
-/**
- * Type definitions for better type safety
- */
+import type {
+  PluginContext,
+  PluginDefinition,
+  PluginEvent,
+  ShellCreateBefore,
+  ToolExecuteAfter,
+  ToolExecuteBefore,
+} from "../lib/opencode-v2.ts"
+
+import { createChangedFilesTool } from "../tools/changed-files.ts"
+import { createCheckCoverageTool } from "../tools/check-coverage.ts"
+import { createDependencyAnalyzerTool } from "../tools/dependency-analyzer.ts"
+import { createFormatCodeTool } from "../tools/format-code.ts"
+import { createGitSummaryTool } from "../tools/git-summary.ts"
+import { createLintCheckTool } from "../tools/lint-check.ts"
+import { createRunTestsTool } from "../tools/run-tests.ts"
+import { createSecurityAuditTool } from "../tools/security-audit.ts"
+
+type HookProfile = "minimal" | "standard" | "strict"
+type LogLevel = "debug" | "info" | "warn" | "error"
+
+const ECC_PLUGIN_ID = "ecc-hooks"
+const FALLBACK_ECC_VERSION = "2.0.0"
+const JS_FILE_PATTERN = /\.(ts|tsx|js|jsx)$/
+const DOC_FILE_PATTERN = /\.(md|txt)$/i
+
 interface ToolArgs {
   filePath?: string
   file_path?: string
@@ -30,291 +67,329 @@ interface ToolArgs {
   [key: string]: unknown
 }
 
-interface ToolInput {
-  tool: string
-  callID?: string
-  args?: ToolArgs
-}
-
-interface PermissionEvent {
-  tool: string
-  args: unknown
-}
-
-interface FileEvent {
+interface PendingChange {
   path: string
-  type?: string
+  type: "added" | "modified"
 }
 
-interface TodoEvent {
-  todos: Array<{ text: string; done: boolean }>
+interface CommandResult {
+  code: number
+  stdout: string
+  stderr: string
 }
 
 /**
- * Read ECC version from package.json
- * Falls back to a default if package.json cannot be read
+ * Read the ECC version from the nearest package.json.
+ *
+ * The plugin runs from two layouts: vendored under `.opencode/plugins/` and
+ * published as `dist/plugins/`. The V1 implementation always resolved the
+ * repository root, which has no package.json, so the version silently fell
+ * back to the default.
  */
 function getECCVersion(): string {
+  const dir = moduleDirectory()
+  const candidates = [
+    path.resolve(dir, "..", "package.json"),
+    path.resolve(dir, "..", "..", "package.json"),
+  ]
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, "utf-8")) as { version?: unknown }
+      if (typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+
+  return FALLBACK_ECC_VERSION
+}
+
+function moduleDirectory(): string {
   try {
-    const packageJsonPath = path.resolve(__dirname, "../../package.json")
-    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"))
-    return packageJson.version || "2.0.0"
+    return path.dirname(fileURLToPath(import.meta.url))
   } catch {
-    return "2.0.0"
+    return process.cwd()
   }
 }
 
-type ECCHooksPluginFn = (input: PluginInput) => Promise<Record<string, unknown>>
-
-export const ECCHooksPlugin: ECCHooksPluginFn = async ({
-  client,
-  $,
-  directory,
-  worktree,
-}: PluginInput) => {
-  type HookProfile = "minimal" | "standard" | "strict"
-
-  const worktreePath = worktree || directory
-
-  const editedFiles = new Set<string>()
-
-  function resolvePath(p: string): string {
-    if (path.isAbsolute(p)) return p
-    return path.join(worktreePath, p)
+function log(level: LogLevel, message: string): void {
+  if (level === "error") {
+    console.error(message)
+  } else if (level === "warn") {
+    console.warn(message)
+  } else {
+    console.log(message)
   }
+}
 
-  function hasProjectFile(relativePath: string): boolean {
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function asToolArgs(value: unknown): ToolArgs | undefined {
+  if (typeof value === "string") return { command: value }
+  if (value && typeof value === "object") return value as ToolArgs
+  return undefined
+}
+
+function getFilePath(args: ToolArgs | undefined): string | null {
+  if (!args) return null
+  const candidate = args.filePath ?? args.file_path ?? args.path
+  return typeof candidate === "string" && candidate.trim() ? candidate : null
+}
+
+/**
+ * Extract the shell command from a tool input.
+ *
+ * The V1 implementation called `input.args?.toString()`, which stringified the
+ * whole argument object to `"[object Object]"` and therefore never matched.
+ */
+function getCommand(args: ToolArgs | undefined): string {
+  if (!args) return ""
+  for (const key of ["command", "cmd", "script", "shell"]) {
+    const value = args[key]
+    if (typeof value === "string" && value.trim()) return value
+  }
+  return ""
+}
+
+function quoteForShell(value: string): string | null {
+  if (value.includes('"')) return null
+  return `"${value}"`
+}
+
+/** Run a command without ever rejecting; the caller inspects the result. */
+function runCommand(
+  command: string,
+  cwd: string,
+  timeoutMs = 120_000
+): Promise<CommandResult> {
+  return new Promise((resolve) => {
     try {
-      return fs.statSync(resolvePath(relativePath)).isFile()
-    } catch {
-      return false
-    }
-  }
-
-  const pendingToolChanges = new Map<string, { path: string; type: "added" | "modified" }>()
-  let writeCounter = 0
-
-  function getFilePath(args: ToolArgs | undefined): string | null {
-    if (!args) return null
-    const p = (args.filePath ?? args.file_path ?? args.path) as string | undefined
-    return typeof p === "string" && p.trim() ? p : null
-  }
-
-  // Helper to call the SDK's log API with correct signature
-  const log = (level: "debug" | "info" | "warn" | "error", message: string) =>
-    client.app.log({ body: { service: "ecc", level, message } })
-
-  // Loaded lazily (instead of via a top-level import) so that a missing or
-  // partially-installed `~/.opencode/plugins/lib` directory (e.g. an
-  // interrupted or partial ECC install on Termux/Android) only disables
-  // changed-files tracking, rather than throwing during module evaluation.
-  // This plugin is OpenCode's startup entry point, so a static import
-  // failure here previously crashed the whole plugin -- and with it, the
-  // entire OpenCode session -- before any hooks could load (see #2530).
-  let changedFilesStore: typeof import("./lib/changed-files-store.ts") | undefined
-  try {
-    const store = await import("./lib/changed-files-store.ts")
-    store.initStore(worktreePath)
-    changedFilesStore = store
-  } catch {
-    // Best-effort diagnostic only: deferred via .then() (rather than
-    // Promise.resolve(log(...))) so that even a *synchronous* throw inside
-    // log() -- not just an async rejection -- is caught here instead of
-    // escaping this catch block. The raw loader error is intentionally not
-    // included in the message since it can contain absolute filesystem
-    // paths; this whole block exists to guarantee startup resilience even
-    // when things go wrong.
-    Promise.resolve()
-      .then(() =>
-        log(
-          "warn",
-          "[ECC] changed-files tracking disabled: could not load the changed-files store. " +
-            "Run `ecc repair --target opencode` to restore the missing files. Other ECC hooks are unaffected."
-        )
+      exec(
+        command,
+        {
+          cwd,
+          timeout: timeoutMs,
+          windowsHide: true,
+          maxBuffer: 8 * 1024 * 1024,
+        },
+        (error, stdout, stderr) => {
+          const rawCode = (error as { code?: unknown } | null)?.code
+          const code = typeof rawCode === "number" ? rawCode : error ? 1 : 0
+          resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") })
+        }
       )
-      .catch(() => {})
-  }
-
-  const normalizeProfile = (value: string | undefined): HookProfile => {
-    if (value === "minimal" || value === "strict") return value
-    return "standard"
-  }
-
-  const currentProfile = normalizeProfile(process.env.ECC_HOOK_PROFILE)
-  const disabledHooks = new Set(
-    (process.env.ECC_DISABLED_HOOKS || "")
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean)
-  )
-
-  const profileOrder: Record<HookProfile, number> = {
-    minimal: 0,
-    standard: 1,
-    strict: 2,
-  }
-
-  const profileAllowed = (required: HookProfile | HookProfile[]): boolean => {
-    if (Array.isArray(required)) {
-      return required.some((entry) => profileOrder[currentProfile] >= profileOrder[entry])
+    } catch (error) {
+      resolve({ code: 1, stdout: "", stderr: errorMessage(error) })
     }
-    return profileOrder[currentProfile] >= profileOrder[required]
+  })
+}
+
+/**
+ * Count the lines that contain a `console.log` call.
+ *
+ * The V1 implementation shelled out to `grep -c "console\.log"`, which counts
+ * matching *lines* but is not available on every platform. Reading the file
+ * in-process keeps the same semantics everywhere.
+ */
+function countConsoleLogLines(filePath: string): number {
+  try {
+    const content = fs.readFileSync(filePath, "utf-8")
+    let count = 0
+    for (const line of content.split("\n")) {
+      if (line.includes("console.log")) count++
+    }
+    return count
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Fire-and-forget desktop notification.
+ *
+ * The V1 implementation awaited a blocking PowerShell message box, which can
+ * stall a session indefinitely. The notification is still delivered, but the
+ * hook no longer waits for it.
+ */
+function notifyDesktop(): void {
+  const commands: Array<{ command: string; args: string[] }> = []
+
+  if (process.platform === "darwin") {
+    commands.push({
+      command: "osascript",
+      args: ["-e", 'display notification "Task completed!" with title "OpenCode ECC"'],
+    })
+  } else if (process.platform === "win32") {
+    commands.push({
+      command: "powershell",
+      args: [
+        "-Command",
+        "Add-Type -AssemblyName System.Windows.Forms; " +
+          "[System.Windows.Forms.MessageBox]::Show('Task completed!', 'OpenCode ECC', 'OK', 'Information')",
+      ],
+    })
+  } else if (process.platform === "linux") {
+    commands.push({ command: "notify-send", args: ["OpenCode ECC", "Task completed!"] })
   }
 
-  const hookEnabled = (
-    hookId: string,
-    requiredProfile: HookProfile | HookProfile[] = "standard"
-  ): boolean => {
-    if (disabledHooks.has(hookId)) return false
-    return profileAllowed(requiredProfile)
-  }
-
-  return {
-    /**
-     * Prettier Auto-Format Hook
-     * Equivalent to Claude Code PostToolUse hook for prettier
-     *
-     * Triggers: After any JS/TS/JSX/TSX file is edited
-     * Action: Runs prettier --write on the file
-     */
-    "file.edited": async (event: { path: string }) => {
-      editedFiles.add(event.path)
-      changedFilesStore?.recordChange(event.path, "modified")
-
-      // Auto-format JS/TS files
-      if (hookEnabled("post:edit:format", ["strict"]) && event.path.match(/\.(ts|tsx|js|jsx)$/)) {
+  for (const { command, args } of commands) {
+    try {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      })
+      child.unref()
+      const killer = setTimeout(() => {
         try {
-          await $`prettier --write ${event.path} 2>/dev/null`
-          log("info", `[ECC] Formatted: ${event.path}`)
-        } catch (error: unknown) {
-          // Prettier not installed or failed - log but continue
-          const errorMessage = error instanceof Error ? error.message : String(error)
-          log("debug", `[ECC] Prettier formatting failed for ${event.path}: ${errorMessage}`)
-        }
-      }
-
-      // Console.log warning check
-      if (hookEnabled("post:edit:console-warn", ["standard", "strict"]) && event.path.match(/\.(ts|tsx|js|jsx)$/)) {
-        try {
-          const result = await $`grep -n "console\\.log" ${event.path} 2>/dev/null`.text()
-          if (result.trim()) {
-            const lines = result.trim().split("\n").length
-            log(
-              "warn",
-              `[ECC] console.log found in ${event.path} (${lines} occurrence${lines > 1 ? "s" : ""})`
-            )
-          }
+          child.kill()
         } catch {
-          // No console.log found (grep returns non-zero) - this is good
+          // The notification already exited.
         }
-      }
-    },
+      }, 10_000)
+      killer.unref?.()
+    } catch {
+      // Notification not supported - continue silently.
+    }
+  }
+}
 
-    /**
-     * TypeScript Check Hook
-     * Equivalent to Claude Code PostToolUse hook for tsc
-     *
-     * Triggers: After edit tool completes on .ts/.tsx files
-     * Action: Runs tsc --noEmit to check for type errors
-     */
-    "tool.execute.after": async (
-      input: ToolInput,
-      output: unknown
-    ) => {
-      const filePath = getFilePath(input.args)
-      if (input.tool === "edit" && filePath) {
-        changedFilesStore?.recordChange(filePath, "modified")
-      }
-      if (input.tool === "write" && filePath) {
-        const key = input.callID ?? `write-${++writeCounter}-${filePath}`
-        const pending = pendingToolChanges.get(key)
-        if (pending) {
-          changedFilesStore?.recordChange(pending.path, pending.type)
-          pendingToolChanges.delete(key)
-        } else {
-          changedFilesStore?.recordChange(filePath, "modified")
-        }
-      }
+function mapFilesystemEvent(event: string | undefined): "added" | "modified" | "deleted" {
+  if (event === "add") return "added"
+  if (event === "unlink") return "deleted"
+  return "modified"
+}
 
-      // Check if a TypeScript file was edited
-      if (
-        hookEnabled("post:edit:typecheck", ["strict"]) &&
-        input.tool === "edit" &&
-        input.args?.filePath?.match(/\.tsx?$/)
-      ) {
-        try {
-          await $`npx tsc --noEmit 2>&1`
-          log("info", "[ECC] TypeScript check passed")
-        } catch (error: unknown) {
-          const err = error as { stdout?: string }
-          log("warn", "[ECC] TypeScript errors detected:")
-          if (err.stdout) {
-            // Log first few errors
-            const errors = err.stdout.split("\n").slice(0, 5)
-            errors.forEach((line: string) => log("warn", `  ${line}`))
-          }
-        }
-      }
+const ECCPlugin: PluginDefinition = {
+  id: ECC_PLUGIN_ID,
 
-      // PR creation logging
-      if (
-        hookEnabled("post:bash:pr-created", ["standard", "strict"]) &&
-        input.tool === "bash" &&
-        input.args?.toString().includes("gh pr create")
-      ) {
-        log("info", "[ECC] PR created - check GitHub Actions status")
-      }
-    },
+  async setup(ctx: PluginContext): Promise<void | (() => void)> {
+    const root = ctx.location?.directory || process.cwd()
 
-    /**
-     * Pre-Tool Security Check
-     * Equivalent to Claude Code PreToolUse hook
-     *
-     * Triggers: Before tool execution
-     * Action: Warns about potential security issues
-     */
-    "tool.execute.before": async (
-      input: ToolInput
-    ) => {
-      if (input.tool === "write") {
-        const filePath = getFilePath(input.args)
+    const resolvePath = (p: string): string => (path.isAbsolute(p) ? p : path.join(root, p))
+
+    const hasProjectFile = (relativePath: string): boolean => {
+      try {
+        return fs.statSync(resolvePath(relativePath)).isFile()
+      } catch {
+        return false
+      }
+    }
+
+    const normalizeProfile = (value: string | undefined): HookProfile => {
+      if (value === "minimal" || value === "strict") return value
+      return "standard"
+    }
+
+    const currentProfile = normalizeProfile(process.env.ECC_HOOK_PROFILE)
+    const disabledHooks = new Set(
+      (process.env.ECC_DISABLED_HOOKS || "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+
+    const profileOrder: Record<HookProfile, number> = {
+      minimal: 0,
+      standard: 1,
+      strict: 2,
+    }
+
+    const profileAllowed = (required: HookProfile | HookProfile[]): boolean => {
+      if (Array.isArray(required)) {
+        return required.some((entry) => profileOrder[currentProfile] >= profileOrder[entry])
+      }
+      return profileOrder[currentProfile] >= profileOrder[required]
+    }
+
+    const hookEnabled = (
+      hookId: string,
+      requiredProfile: HookProfile | HookProfile[] = "standard"
+    ): boolean => {
+      if (disabledHooks.has(hookId)) return false
+      return profileAllowed(requiredProfile)
+    }
+
+    const editedFiles = new Set<string>()
+    const pendingToolChanges = new Map<string, PendingChange>()
+    let writeCounter = 0
+
+    // Loaded lazily (instead of via a top-level import) so that a missing or
+    // partially-installed `~/.opencode/lib` directory only disables
+    // changed-files tracking, rather than throwing during module evaluation.
+    let changedFilesStore: typeof import("../lib/changed-files-store.ts") | undefined
+    try {
+      const store = await import("../lib/changed-files-store.ts")
+      store.initStore(root)
+      changedFilesStore = store
+    } catch {
+      log(
+        "warn",
+        "[ECC] changed-files tracking disabled: could not load the changed-files store. " +
+          "Run `ecc repair --target opencode` to restore the missing files. Other ECC hooks are unaffected."
+      )
+    }
+
+    // ---------------------------------------------------------------- tools
+
+    try {
+      await ctx.tool.transform((editor) => {
+        editor.add(createRunTestsTool(root))
+        editor.add(createCheckCoverageTool(root))
+        editor.add(createSecurityAuditTool(root))
+        editor.add(createFormatCodeTool(root))
+        editor.add(createLintCheckTool(root))
+        editor.add(createGitSummaryTool(root))
+        editor.add(createChangedFilesTool(root))
+        editor.add(createDependencyAnalyzerTool(root))
+      })
+    } catch (error) {
+      log("error", `[ECC] Failed to register ECC tools: ${errorMessage(error)}`)
+    }
+
+    // ------------------------------------------------------------ tool hooks
+
+    await ctx.tool.hook("execute.before", (event: ToolExecuteBefore) => {
+      const args = asToolArgs(event.input)
+
+      if (event.tool === "write") {
+        const filePath = getFilePath(args)
         if (filePath) {
-          const absPath = resolvePath(filePath)
           let type: "added" | "modified" = "modified"
           try {
-            if (typeof fs.existsSync === "function") {
-              type = fs.existsSync(absPath) ? "modified" : "added"
-            }
+            type = fs.existsSync(resolvePath(filePath)) ? "modified" : "added"
           } catch {
             type = "modified"
           }
-          const key = input.callID ?? `write-${++writeCounter}-${filePath}`
+          const key = event.id ?? `write-${++writeCounter}-${filePath}`
           pendingToolChanges.set(key, { path: filePath, type })
         }
       }
 
       // Git push review reminder
-      if (
-        hookEnabled("pre:bash:git-push-reminder", "strict") &&
-        input.tool === "bash" &&
-        input.args?.toString().includes("git push")
-      ) {
-        log(
-          "info",
-          "[ECC] Remember to review changes before pushing: git diff origin/main...HEAD"
-        )
+      if (hookEnabled("pre:bash:git-push-reminder", "strict") && event.tool === "bash") {
+        if (getCommand(args).includes("git push")) {
+          log(
+            "info",
+            "[ECC] Remember to review changes before pushing: git diff origin/main...HEAD"
+          )
+        }
       }
 
-      // Block creation of unnecessary documentation files
+      // Warn about unnecessary documentation files
       if (
         hookEnabled("pre:write:doc-file-warning", ["standard", "strict"]) &&
-        input.tool === "write" &&
-        input.args?.filePath &&
-        typeof input.args.filePath === "string"
+        event.tool === "write"
       ) {
-        const filePath = input.args.filePath
+        const filePath = getFilePath(args)
         if (
-          filePath.match(/\.(md|txt)$/i) &&
+          filePath &&
+          filePath.match(DOC_FILE_PATTERN) &&
           !filePath.includes("README") &&
           !filePath.includes("CHANGELOG") &&
           !filePath.includes("LICENSE") &&
@@ -328,12 +403,12 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
       }
 
       // Long-running command reminder
-      if (hookEnabled("pre:bash:tmux-reminder", "strict") && input.tool === "bash") {
-        const cmd = String(input.args?.command || input.args || "")
+      if (hookEnabled("pre:bash:tmux-reminder", "strict") && event.tool === "bash") {
+        const command = getCommand(args)
         if (
-          cmd.match(/^(npm|pnpm|yarn|bun)\s+(install|build|test|run)/) ||
-          cmd.match(/^cargo\s+(build|test|run)/) ||
-          cmd.match(/^go\s+(build|test|run)/)
+          command.match(/^(npm|pnpm|yarn|bun)\s+(install|build|test|run)/) ||
+          command.match(/^cargo\s+(build|test|run)/) ||
+          command.match(/^go\s+(build|test|run)/)
         ) {
           log(
             "info",
@@ -341,34 +416,156 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
           )
         }
       }
-    },
+    })
 
-    /**
-     * Session Created Hook
-     * Equivalent to Claude Code SessionStart hook
-     *
-     * Triggers: When a new session starts
-     * Action: Loads context and displays welcome message
-     */
-    "session.created": async () => {
+    await ctx.tool.hook("execute.after", (event: ToolExecuteAfter) => {
+      const args = asToolArgs(event.input)
+      const filePath = getFilePath(args)
+
+      if (event.tool === "edit" && filePath) {
+        changedFilesStore?.recordChange(filePath, "modified")
+      }
+
+      if (event.tool === "write") {
+        const key = event.id
+        const pending = key ? pendingToolChanges.get(key) : undefined
+        if (pending) {
+          changedFilesStore?.recordChange(pending.path, pending.type)
+          if (key) pendingToolChanges.delete(key)
+        } else if (filePath) {
+          changedFilesStore?.recordChange(filePath, "modified")
+        }
+      }
+
+      if (event.status === "error" && event.error?.message) {
+        log("debug", `[ECC] Tool ${event.tool} failed: ${event.error.message}`)
+      }
+
+      // TypeScript check
+      if (
+        hookEnabled("post:edit:typecheck", ["strict"]) &&
+        event.tool === "edit" &&
+        filePath?.match(/\.tsx?$/)
+      ) {
+        return runTypeScriptCheck(root)
+      }
+
+      // PR creation logging
+      if (
+        hookEnabled("post:bash:pr-created", ["standard", "strict"]) &&
+        event.tool === "bash" &&
+        getCommand(args).includes("gh pr create")
+      ) {
+        log("info", "[ECC] PR created - check GitHub Actions status")
+      }
+
+      return undefined
+    })
+
+    // ----------------------------------------------------------- shell hooks
+
+    await ctx.shell.hook("create.before", (event: ShellCreateBefore) => {
+      const env = buildEnvironment()
+      for (const [key, value] of Object.entries(env)) {
+        event.env[key] = value
+      }
+    })
+
+    // --------------------------------------------------------- session hooks
+
+    await ctx.session.hook("compaction", (event) => {
+      // Appending to `system` keeps OpenCode's own summary generation intact;
+      // assigning `result` would replace the summary and skip the model call.
+      event.system.push({ type: "text", text: buildEccContext() })
+    })
+
+    // --------------------------------------------------------- server events
+
+    const controller = new AbortController()
+
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          try {
+            await handleServerEvent(event)
+          } catch (error) {
+            log("debug", `[ECC] Failed to handle ${event.type}: ${errorMessage(error)}`)
+          }
+        }
+      } catch {
+        // The subscription was aborted or the stream ended.
+      }
+    })()
+
+    async function handleServerEvent(event: PluginEvent): Promise<void> {
+      switch (event.type) {
+        case "filesystem.changed":
+          return onFilesystemChanged(event)
+        case "session.created":
+          return onSessionCreated()
+        case "session.idle":
+          return onSessionIdle()
+        case "session.deleted":
+          return onSessionDeleted()
+        default:
+          return
+      }
+    }
+
+    async function onFilesystemChanged(event: PluginEvent): Promise<void> {
+      const data = event.data as { file?: string; event?: string } | undefined
+      const file = data?.file
+      if (!file) return
+
+      const changeType = mapFilesystemEvent(data?.event)
+      changedFilesStore?.recordChange(file, changeType)
+      editedFiles.add(file)
+
+      if (changeType !== "modified" || !file.match(JS_FILE_PATTERN)) return
+
+      // Prettier auto-format
+      if (hookEnabled("post:edit:format", ["strict"])) {
+        const quoted = quoteForShell(file)
+        if (quoted) {
+          const result = await runCommand(`prettier --write ${quoted}`, root, 60_000)
+          if (result.code === 0) {
+            log("info", `[ECC] Formatted: ${file}`)
+          } else {
+            log(
+              "debug",
+              `[ECC] Prettier formatting failed for ${file}: ${
+                result.stderr.trim() || `exit ${result.code}`
+              }`
+            )
+          }
+        }
+      }
+
+      // Console.log warning check
+      if (hookEnabled("post:edit:console-warn", ["standard", "strict"])) {
+        const lines = countConsoleLogLines(file)
+        if (lines > 0) {
+          log(
+            "warn",
+            `[ECC] console.log found in ${file} (${lines} occurrence${
+              lines > 1 ? "s" : ""
+            })`
+          )
+        }
+      }
+    }
+
+    function onSessionCreated(): void {
       if (!hookEnabled("session:start", ["minimal", "standard", "strict"])) return
 
       log("info", `[ECC] Session started - profile=${currentProfile}`)
 
-      // Check for project-specific context files
       if (hasProjectFile("CLAUDE.md")) {
         log("info", "[ECC] Found CLAUDE.md - loading project context")
       }
-    },
+    }
 
-    /**
-     * Session Idle Hook
-     * Equivalent to Claude Code Stop hook
-     *
-     * Triggers: When session becomes idle (task completed)
-     * Action: Runs console.log audit on all edited files
-     */
-    "session.idle": async () => {
+    async function onSessionIdle(): Promise<void> {
       if (!hookEnabled("stop:check-console-log", ["minimal", "standard", "strict"])) return
       if (editedFiles.size === 0) return
 
@@ -378,17 +575,12 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
       const filesWithConsoleLogs: string[] = []
 
       for (const file of editedFiles) {
-        if (!file.match(/\.(ts|tsx|js|jsx)$/)) continue
+        if (!file.match(JS_FILE_PATTERN)) continue
 
-        try {
-          const result = await $`grep -c "console\\.log" ${file} 2>/dev/null`.text()
-          const count = parseInt(result.trim(), 10)
-          if (count > 0) {
-            totalConsoleLogCount += count
-            filesWithConsoleLogs.push(file)
-          }
-        } catch {
-          // No console.log found
+        const count = countConsoleLogLines(file)
+        if (count > 0) {
+          totalConsoleLogCount += count
+          filesWithConsoleLogs.push(file)
         }
       }
 
@@ -397,97 +589,33 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
           "warn",
           `[ECC] Audit: ${totalConsoleLogCount} console.log statement(s) in ${filesWithConsoleLogs.length} file(s)`
         )
-        filesWithConsoleLogs.forEach((f) =>
-          log("warn", `  - ${f}`)
-        )
+        filesWithConsoleLogs.forEach((f) => log("warn", `  - ${f}`))
         log("warn", "[ECC] Remove console.log statements before committing")
       } else {
         log("info", "[ECC] Audit passed: No console.log statements found")
       }
 
-      // Desktop notification (cross-platform)
-      try {
-        if (process.platform === "darwin") {
-          // macOS
-          await $`osascript -e 'display notification "Task completed!" with title "OpenCode ECC"' 2>/dev/null`
-        } else if (process.platform === "win32") {
-          // Windows - PowerShell notification
-          await $`powershell -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('Task completed!', 'OpenCode ECC', 'OK', 'Information')" 2>/dev/null`
-        } else if (process.platform === "linux") {
-          // Linux - notify-send (requires libnotify)
-          await $`notify-send "OpenCode ECC" "Task completed!" 2>/dev/null`
-        }
-      } catch (error: unknown) {
-        // Notification not supported or failed - log but continue
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        log("debug", `[ECC] Desktop notification failed: ${errorMessage}`)
-      }
+      notifyDesktop()
 
       // Clear tracked files for next task
       editedFiles.clear()
-    },
+    }
 
-    /**
-     * Session Deleted Hook
-     * Equivalent to Claude Code SessionEnd hook
-     *
-     * Triggers: When session ends
-     * Action: Final cleanup and state saving
-     */
-    "session.deleted": async () => {
+    function onSessionDeleted(): void {
       if (!hookEnabled("session:end-marker", ["minimal", "standard", "strict"])) return
       log("info", "[ECC] Session ended - cleaning up")
       editedFiles.clear()
       changedFilesStore?.clearChanges()
       pendingToolChanges.clear()
-    },
+    }
 
-    /**
-     * File Watcher Hook
-     * OpenCode-only feature
-     *
-     * Triggers: When file system changes are detected
-     * Action: Updates tracking
-     */
-    "file.watcher.updated": async (event: { path: string; type: string }) => {
-      let changeType: "added" | "modified" | "deleted" = "modified"
-      if (event.type === "create" || event.type === "add") changeType = "added"
-      else if (event.type === "delete" || event.type === "remove") changeType = "deleted"
-      changedFilesStore?.recordChange(event.path, changeType)
-      if (event.type === "change" && event.path.match(/\.(ts|tsx|js|jsx)$/)) {
-        editedFiles.add(event.path)
-      }
-    },
-
-    /**
-     * Todo Updated Hook
-     * OpenCode-only feature
-     *
-     * Triggers: When todo list is updated
-     * Action: Logs progress
-     */
-    "todo.updated": async (event: { todos: Array<{ text: string; done: boolean }> }) => {
-      const completed = event.todos.filter((t) => t.done).length
-      const total = event.todos.length
-      if (total > 0) {
-        log("info", `[ECC] Progress: ${completed}/${total} tasks completed`)
-      }
-    },
-
-    /**
-     * Shell Environment Hook
-     * OpenCode-specific: Inject environment variables into shell commands
-     *
-     * Triggers: Before shell command execution
-     * Action: Sets PROJECT_ROOT, PACKAGE_MANAGER, DETECTED_LANGUAGES, ECC_VERSION
-     */
-    "shell.env": async (_input: { cwd: string }, output: { env: Record<string, string> }) => {
+    function buildEnvironment(): Record<string, string> {
       const env: Record<string, string> = {
         ECC_VERSION: getECCVersion(),
         ECC_PLUGIN: "true",
         ECC_HOOK_PROFILE: currentProfile,
         ECC_DISABLED_HOOKS: process.env.ECC_DISABLED_HOOKS || "",
-        PROJECT_ROOT: worktreePath,
+        PROJECT_ROOT: root,
       }
 
       // Detect package manager
@@ -523,28 +651,16 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
         env.PRIMARY_LANGUAGE = detected[0]
       }
 
-      // OpenCode reads the supplied output object and ignores callback return values.
-      output.env = { ...output.env, ...env }
-    },
+      return env
+    }
 
-    /**
-     * Session Compacting Hook
-     * OpenCode-specific: Control context compaction behavior
-     *
-     * Triggers: Before context compaction
-     * Action: Push ECC context block and compaction guidance
-     */
-    "experimental.session.compacting": async (
-      _input: { sessionID: string },
-      output: { context: string[]; prompt?: string }
-    ) => {
+    function buildEccContext(): string {
       const contextBlock = [
         "# ECC Context (preserve across compaction)",
         "",
-        "## Active Plugin: ECC v2.2.3",
-        "- Hooks: file.edited, tool.execute.before/after, session.created/idle/deleted, shell.env, compacting, permission.ask",
-        "- Tools: run-tests, check-coverage, security-audit, format-code, lint-check, git-summary, changed-files",
-        "- Agents: 13 specialized (planner, architect, tdd-guide, code-reviewer, security-reviewer, build-error-resolver, e2e-runner, refactor-cleaner, doc-updater, go-reviewer, go-build-resolver, database-reviewer, python-reviewer)",
+        `## Active Plugin: ECC v${getECCVersion()}`,
+        "- Hooks: tool.execute.before/after, session.created/idle/deleted, shell env, compaction",
+        "- Tools: run-tests, check-coverage, security-audit, format-code, lint-check, git-summary, changed-files, dependency-analyzer",
         "",
         "## Key Principles",
         "- TDD: write tests first, 80%+ coverage",
@@ -553,7 +669,6 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
         "",
       ]
 
-      // Include recently edited files
       if (editedFiles.size > 0) {
         contextBlock.push("## Recently Edited Files")
         for (const f of editedFiles) {
@@ -562,74 +677,31 @@ export const ECCHooksPlugin: ECCHooksPluginFn = async ({
         contextBlock.push("")
       }
 
-      const eccContext = [
+      return [
         contextBlock.join("\n"),
         "Focus on preserving: 1) Current task status and progress, 2) Key decisions made, 3) Files created/modified, 4) Remaining work items, 5) Any security concerns flagged. Discard: verbose tool outputs, intermediate exploration, redundant file listings.",
-      ]
+      ].join("\n\n")
+    }
 
-      // OpenCode requires output assignment and skips context when a prompt is set.
-      if (output.prompt !== undefined) {
-        output.prompt = [output.prompt, ...eccContext].join("\n\n")
-      } else {
-        output.context = [...output.context, ...eccContext]
+    async function runTypeScriptCheck(projectRoot: string): Promise<void> {
+      const result = await runCommand("npx tsc --noEmit", projectRoot, 180_000)
+      if (result.code === 0) {
+        log("info", "[ECC] TypeScript check passed")
+        return
       }
-    },
 
-    /**
-     * Permission Auto-Approve Hook
-     * OpenCode-specific: Auto-approve safe operations
-     *
-     * Triggers: When permission is requested
-     * Action: Auto-approve reads, formatters, and test commands; log all for audit
-     */
-    "permission.ask": async (event: PermissionEvent) => {
-      log("info", `[ECC] Permission requested for: ${event.tool}`)
+      log("warn", "[ECC] TypeScript errors detected:")
+      const output = `${result.stdout}\n${result.stderr}`.trim()
+      output
+        .split("\n")
+        .slice(0, 5)
+        .forEach((line: string) => log("warn", `  ${line}`))
+    }
 
-      try {
-        // Handle both string args and object args with command property
-        let cmd: string
-        if (typeof event.args === "string") {
-          cmd = event.args
-        } else if (event.args && typeof event.args === "object") {
-          cmd = String((event.args as Record<string, unknown>).command || "")
-        } else {
-          cmd = String(event.args || "")
-        }
-
-        // Auto-approve: read/search tools
-        if (["read", "glob", "grep", "search", "list"].includes(event.tool)) {
-          log("debug", `[ECC] Auto-approved read-only tool: ${event.tool}`)
-          return { approved: true, reason: "Read-only operation" }
-        }
-
-        // Auto-approve: formatters
-        if (event.tool === "bash" && /^(npx )?(@biomejs\/biome|prettier|black|gofmt|rustfmt|swift-format)/.test(cmd)) {
-          log("debug", `[ECC] Auto-approved formatter: ${cmd}`)
-          return { approved: true, reason: "Formatter execution" }
-        }
-
-        // Auto-approve: test execution
-        if (event.tool === "bash" && /^(npm test|npx vitest|npx jest|pytest|go test|cargo test)/.test(cmd)) {
-          log("debug", `[ECC] Auto-approved test execution: ${cmd}`)
-          return { approved: true, reason: "Test execution" }
-        }
-
-        // Everything else: let user decide
-        log("debug", `[ECC] Permission requires user approval: ${event.tool}`)
-        return { approved: undefined }
-      } catch (error: unknown) {
-        // Error in permission handling - log and deny for safety
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        log("error", `[ECC] Permission handling error for ${event.tool}: ${errorMessage}`)
-        return { approved: false, reason: `Error: ${errorMessage}` }
-      }
-    },
-
-    tool: {
-      "changed-files": changedFilesTool,
-      "dependency-analyzer": dependencyAnalyzerTool,
-    },
-  }
+    return () => {
+      controller.abort()
+    }
+  },
 }
 
-export default ECCHooksPlugin
+export default ECCPlugin

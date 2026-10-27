@@ -48,12 +48,22 @@ not installed. See `docs/TOOLING.md`.
   and permission stay independent — removing a suppression does not restore the
   permission, and neither replies nor bounces ever do.
 - **Log hygiene.** The dashboard access log redacts the token segment of
-  `/unsubscribe/...` paths.
+  `/unsubscribe/...` paths (`app/dashboard/server.py::redact_log_message`),
+  with a socket-level regression test in `tests/dashboard/test_server.py`.
+- **HTTPS-only opt-out links.** `validate_unsubscribe_url` now requires
+  **HTTPS** for a public opt-out link: a plaintext `http://` base on a reachable
+  public host is rejected exactly like a `mailto:`/loopback placeholder, so
+  `build_unsubscribe_url` returns `""` and `check_compliance` blocks the send.
+  The token is a bearer capability (it both proves the recipient and *is* the
+  opt-out), so it must never travel unencrypted. Loopback stays rejected, so
+  local development/testing behaviour is unchanged (there was never a functional
+  `http://localhost` opt-out link).
 - **Config.** `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_SECRET`,
-  `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` (public `http(s)` only) and
+  `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_BASE_URL` (public **HTTPS** only) and
   `LEAD_AGENT_OUTREACH_UNSUBSCRIBE_TOKEN_TTL_DAYS` (default 180).
-- **Tests.** `tests/test_outreach_unsubscribe.py` and
-  `tests/dashboard/test_outreach_unsubscribe_api.py`.
+- **Tests.** `tests/test_outreach_unsubscribe.py`,
+  `tests/dashboard/test_outreach_unsubscribe_api.py`, and the log-redaction
+  regression in `tests/dashboard/test_server.py`.
 
 ## Recently landed (this hardening pass)
 
@@ -253,15 +263,21 @@ These are hard constraints from the invariants skill, not preferences:
   token-authenticated opt-out route (`GET/POST /unsubscribe/{token}`,
   `app/dashboard/handlers/unsubscribe.py`) now records opt-outs into
   `outreach_suppression` and withdraws the marketing permission, and
-  `build_unsubscribe_url` only produces a link when a public base URL and signing
-  secret are configured. The code path is complete and tested, but the URL must
-  still be hosted/reverse-proxied so a recipient can reach it (see the external
-  prerequisites below); until then the route returns `503` and sending stays
-  blocked.
+  `build_unsubscribe_url` only produces a link when a **public HTTPS** base URL
+  and signing secret are configured. The code path is complete and tested, but
+  the URL must still be hosted/reverse-proxied so a recipient can reach it (see
+  the external prerequisites below); until then the route returns `503` and
+  sending stays blocked.
 - **Permission evidence authenticity is unverified.** The system enforces a
   recognized `PermissionBasis` and a reviewable evidence reference, but the
   truthfulness of that evidence is operator-attested; it is not independently
   verified (documented in `docs/CODEMAPS/MODULES.md`).
+- **Protected runbook drift (needs an authorized maintainer).** The protected
+  `docs/outreach/PROVIDER_RUNBOOK.md` still describes the retired
+  `mailto:unsubscribe@localhost` fallback in its §4 checklist (around the
+  "Warning — the fallback is not a public unsubscribe mechanism" lines). That
+  file is read-only for the agent; its reconciliation (and the exact replacement
+  wording) is recorded in `docs/outreach/DEPLOYMENT_AND_OPERATIONS.md`.
 
 ### External operational prerequisites (not code)
 
@@ -283,6 +299,11 @@ These are hard constraints from the invariants skill, not preferences:
   export) was provided, so an exact theme match is unconfirmed.
 
 Real bulk sending is **not production-ready** and stays disabled until the
-unsubscribe endpoint is publicly hosted with a signing secret configured, the
-provider is configured and verified, and sender-domain authentication is in
-place.
+unsubscribe endpoint is publicly hosted over HTTPS with a signing secret
+configured, the provider is configured and verified, and sender-domain
+authentication is in place.
+
+The deployment design, secret-management and rotation plan, monitoring and
+incident-response procedures, the provider/sender-domain/compliance checklist and
+the protected-runbook reconciliation wording live in
+`docs/outreach/DEPLOYMENT_AND_OPERATIONS.md` (operator-facing).

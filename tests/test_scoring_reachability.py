@@ -116,6 +116,33 @@ def test_two_keys_mapping_to_same_fact_count_once() -> None:
     assert score.automation == 6
 
 
+def test_same_key_rows_upgrade_keeps_strongest_confidence() -> None:
+    """An INFERRED row from before a rule-confidence upgrade never masks the
+    later VERIFIED row: the fact keeps VERIFIED, scores once at the VERIFIED
+    multiplier (1.0, not 0.5)."""
+    business = Business(name="A")
+    older_inferred = _signal(
+        "call_to_book", Confidence.INFERRED, "https://a.example/contact"
+    )
+    newer_verified = _signal(
+        "call_to_book", Confidence.VERIFIED, "https://a.example/booking"
+    )
+    facts = build_facts(
+        business, [], [older_inferred, newer_verified], categories_config=load_categories()
+    )
+    assert facts["booking_friction"].confidence == Confidence.VERIFIED
+    score = compute_score(facts, load_scoring(), business_id=1)
+    contribs = [c for c in score.contributions if c.key == "booking_friction"]
+    assert len(contribs) == 1
+    assert contribs[0].points == 6.0
+    assert score.automation == 6
+    # Contrast: scored at INFERRED the same fact would be worth half (3).
+    inferred_facts = build_facts(
+        business, [], [older_inferred], categories_config=load_categories()
+    )
+    assert compute_score(inferred_facts, load_scoring(), business_id=1).automation == 3
+
+
 def test_bands_are_reachable_from_theoretical_all_verified_facts() -> None:
     """All four components at their rules give a full 100 (HOT)."""
     scoring = load_scoring()
